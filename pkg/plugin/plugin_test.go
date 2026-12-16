@@ -21,12 +21,20 @@ func (f *fakeSource) Read(context.Context) (plugin.Sample, error) {
 }
 func (f *fakeSource) Close() error { return nil }
 
+// registerOnce registers a fake under name unless a previous run in the same
+// process (go test -count=N) already did; the registry is global.
+func registerOnce(name string) {
+	if _, ok := plugin.LookupSource(name); !ok {
+		plugin.RegisterSource(name, newFake)
+	}
+}
+
 func newFake(cfg plugin.SourceConfig) (plugin.Source, error) {
 	return &fakeSource{name: cfg.Name}, nil
 }
 
 func TestSource_FakeNeedsOnlyExportedTypes(t *testing.T) {
-	plugin.RegisterSource("fake-exported", newFake)
+	registerOnce("fake-exported")
 	f, ok := plugin.LookupSource("fake-exported")
 	if !ok {
 		t.Fatal("registered source not found")
@@ -57,8 +65,8 @@ func TestErrors_AreDistinguishable(t *testing.T) {
 }
 
 func TestRegistry_Rules(t *testing.T) {
-	plugin.RegisterSource("zz-fake", newFake)
-	plugin.RegisterSource("aa-fake", newFake)
+	registerOnce("zz-fake")
+	registerOnce("aa-fake")
 
 	if f, ok := plugin.LookupSource("zz-fake"); !ok || f == nil {
 		t.Error("registered name not found")
@@ -76,7 +84,7 @@ func TestRegistry_Rules(t *testing.T) {
 }
 
 func TestRegistry_Panics(t *testing.T) {
-	plugin.RegisterSource("dup-fake", newFake)
+	registerOnce("dup-fake")
 	tests := []struct {
 		name string
 		call func()
