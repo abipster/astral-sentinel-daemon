@@ -23,7 +23,7 @@ func TestOptions_Decode(t *testing.T) {
 		{"blank", "  \n", "", false},
 		{"comment only", "# nothing\n", "", false},
 		{"valid", "name: x\n", "x", false},
-		{"unknown field", "nmae: x\n", "", true},
+		{"unknown field", "bogus: x\n", "", true},
 		{"bad yaml", "name: [", "", true},
 	}
 	for _, tt := range tests {
