@@ -391,6 +391,17 @@ func TestValidate(t *testing.T) {
 		})
 	}
 
+	t.Run("type through an alias", func(t *testing.T) {
+		c := valid()
+		c.Outputs[0] = RawBlock{Type: "demo", Raw: []byte("name: &p demo\ntype: *p\n")}
+		if err := Validate(c); err != nil {
+			t.Fatalf("Validate = %v", err)
+		}
+		if _, err := parseString(t, minimal+"outputs: [{name: &p demo, type: *p}]\n"); err != nil {
+			t.Fatalf("Parse = %v", err)
+		}
+	})
+
 	t.Run("nil", func(t *testing.T) {
 		if Validate(nil) == nil {
 			t.Fatal("Validate(nil) = nil")
@@ -472,6 +483,29 @@ func TestAliasExpansionIsCapped(t *testing.T) {
 	_, err := parseString(t, b.String())
 	if err == nil || !strings.Contains(err.Error(), "expands to more than") {
 		t.Fatalf("error = %v, want the expansion cap", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Parse took %s", d)
+	}
+}
+
+func TestManyDecodeErrorsStayFast(t *testing.T) {
+	// Every source fails to decode and would also fail Validate: the
+	// Validate errors must be dropped without comparing every pair.
+	var b strings.Builder
+	b.WriteString("version: 1\nrules: [{metric: m, above: 9, for: 1s, level: throttle}]\nsources: [")
+	const n = 50_000
+	for i := range n {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString("1")
+	}
+	b.WriteString("]\n")
+	start := time.Now()
+	_, err := parseString(t, b.String())
+	if got := len(paths(t, err)); got != n {
+		t.Errorf("got %d errors, want %d (one per source)", got, n)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("Parse took %s", d)

@@ -117,6 +117,30 @@ func TestSecretWrittenInline(t *testing.T) {
 	}
 }
 
+func TestPluginBlockErrorsQuoteNoValue(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		path string
+	}{
+		{name: "output is a string", path: "outputs[0]", yaml: `outputs: ["123456:accidental-token"]`},
+		{name: "outputs is a string", path: "outputs", yaml: `outputs: "123456:accidental-token"`},
+		{name: "type is tagged", path: "outputs[0].type", yaml: `outputs: [{type: !!int "123456:accidental-token"}]`},
+		{name: "type is a number", path: "outputs[0].type", yaml: `outputs: [{type: 123456}]`},
+		{name: "action is a string", path: "levels.throttle.actions[0]", yaml: `levels: {throttle: {actions: ["123456:accidental-token"]}}`},
+		{name: "actions is a string", path: "levels.throttle.actions", yaml: `levels: {throttle: {actions: "123456:accidental-token"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseString(t, minimal+tt.yaml+"\n")
+			wantPath(t, err, tt.path)
+			if strings.Contains(err.Error(), "123456") {
+				t.Fatalf("error repeats a value from a plugin block: %v", err)
+			}
+		})
+	}
+}
+
 func TestNestedEnvRefs(t *testing.T) {
 	cfg, err := parseString(t, minimal+`outputs:
   - type: demo

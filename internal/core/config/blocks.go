@@ -112,7 +112,7 @@ func inspectBlock(e *errs, path string, b RawBlock) ([]EnvRef, bool) {
 	}
 	budget := maxNodes
 	w := newBlockWalker(e, &budget, nil)
-	w.walk(root, path)
+	root = w.walk(root, path) // the type check must see resolved aliases
 	if w.failed {
 		return nil, false
 	}

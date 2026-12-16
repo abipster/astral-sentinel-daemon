@@ -58,7 +58,7 @@ func Parse(r io.Reader) (*Config, error) {
 	}
 
 	cfg := &Config{Settings: DefaultSettings()}
-	d := &decoder{lines: map[string]int{}, budget: maxNodes}
+	d := &decoder{failed: map[string]bool{}, lines: map[string]int{}, budget: maxNodes}
 	d.decode(root, reflect.ValueOf(cfg).Elem(), "")
 
 	list := d.list
@@ -110,7 +110,10 @@ type nodeDecoder interface {
 	decodeNode(d *decoder, n *yaml.Node, path string)
 }
 
-var durationType = reflect.TypeFor[time.Duration]()
+var (
+	durationType  = reflect.TypeFor[time.Duration]()
+	rawBlocksType = reflect.TypeFor[[]RawBlock]()
+)
 
 // decoder decodes YAML nodes into Go values by reflection, using the yaml
 // struct tags, and records every problem with its field path.
@@ -118,7 +121,7 @@ type decoder struct {
 	errs
 	// failed lists the paths that did not decode. Validate errors at or
 	// under them are dropped, since they only repeat the decode error.
-	failed []string
+	failed map[string]bool
 	// lines maps each field path seen to its line in the file.
 	lines map[string]int
 	// budget is how many more values the file may expand to.
@@ -128,7 +131,7 @@ type decoder struct {
 // fail records a decode error and marks path as failed.
 func (d *decoder) fail(path string, line int, format string, args ...any) {
 	d.add(path, line, format, args...)
-	d.failed = append(d.failed, path)
+	d.failed[path] = true
 }
 
 // spend takes one value from the budget, and reports false once it is spent.
@@ -141,9 +144,10 @@ func (d *decoder) spend(path string, line int) bool {
 }
 
 // covered reports whether path is at or under a path that failed to decode.
+// It looks up path and each of its parents, so it costs the path's depth.
 func (d *decoder) covered(path string) bool {
-	for _, f := range d.failed {
-		if path == f || strings.HasPrefix(path, f+".") || strings.HasPrefix(path, f+"[") {
+	for p := path; p != ""; p = parent(p) {
+		if d.failed[p] {
 			return true
 		}
 	}
@@ -193,7 +197,11 @@ func (d *decoder) decode(n *yaml.Node, v reflect.Value, path string) {
 		d.decodeStruct(n, v, path)
 	case reflect.Slice:
 		if n.Kind != yaml.SequenceNode {
-			d.fail(path, n.Line, "must be a list, got %s", describe(n))
+			desc := describe(n)
+			if v.Type() == rawBlocksType {
+				desc = describeKind(n) // a list of plugin blocks may hold a secret
+			}
+			d.fail(path, n.Line, "must be a list, got %s", desc)
 			return
 		}
 		s := reflect.MakeSlice(v.Type(), len(n.Content), len(n.Content))
@@ -312,7 +320,7 @@ func (ls *Levels) decodeNode(d *decoder, n *yaml.Node, path string) {
 
 func (b *RawBlock) decodeNode(d *decoder, n *yaml.Node, path string) {
 	if n.Kind != yaml.MappingNode {
-		d.fail(path, n.Line, "must be a mapping of keys to values, got %s", describe(n))
+		d.fail(path, n.Line, "must be a mapping of keys to values, got %s", describeKind(n))
 		return
 	}
 	// Walk the block as written: duplicate keys and alias problems are
@@ -321,7 +329,7 @@ func (b *RawBlock) decodeNode(d *decoder, n *yaml.Node, path string) {
 	w := newBlockWalker(&d.errs, &d.budget, d.lines)
 	expanded := w.walk(n, path)
 	if w.failed {
-		d.failed = append(d.failed, path)
+		d.failed[path] = true
 		return
 	}
 	typ := topLevelType(expanded)
@@ -330,7 +338,7 @@ func (b *RawBlock) decodeNode(d *decoder, n *yaml.Node, path string) {
 		return
 	}
 	if !isScalar(typ, "!!str") || typ.Value == "" {
-		d.fail(field(path, "type"), typ.Line, "must be a plugin name, got %s", describe(typ))
+		d.fail(field(path, "type"), typ.Line, "must be a plugin name, got %s", describeKind(typ))
 		return
 	}
 	raw, err := yaml.Marshal(expanded)
@@ -386,6 +394,27 @@ func describe(n *yaml.Node) string {
 		return n.Value
 	}
 	return n.Value
+}
+
+// describeKind names only the kind of a node, never its value. Messages
+// about plugin blocks use it, since a block may hold a secret written in by
+// mistake.
+func describeKind(n *yaml.Node) string {
+	switch {
+	case n.Kind == yaml.MappingNode:
+		return "a mapping"
+	case n.Kind == yaml.SequenceNode:
+		return "a list"
+	case n.Tag == "!!null":
+		return "nothing"
+	case n.Tag == "!!str":
+		return "a string"
+	case n.Tag == "!!int", n.Tag == "!!float":
+		return "a number"
+	case n.Tag == "!!bool":
+		return "true or false"
+	}
+	return "a value tagged " + n.Tag
 }
 
 func levelList() string {
