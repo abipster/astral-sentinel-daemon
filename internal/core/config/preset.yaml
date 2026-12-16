@@ -1,0 +1,99 @@
+# Astral Sentinel default preset (config schema version 1).
+#
+# This is the default five-level ladder, shipped as an example to copy and
+# replace. Every threshold, dwell, countdown and action binding below is a
+# config value.
+#
+# THE NUMBERS ARE PROPOSALS, NOT MEASURED VALUES. They are anchored on the
+# 12V-2x6 figure of 9.2 A per pin and must be calibrated on your own host,
+# in dry-run (settings.poweroff.armed: false), before power-off is armed.
+#
+# Check a file without starting the daemon:
+#   astral-sentineld check /path/to/config.yaml
+
+version: 1
+
+sources: [astral_hwmon, nvml, hwmon, pcidriver]
+
+# A rule enters `level` when `metric` stays above `above` for `for`.
+# `at_level` limits a rule to when the daemon is already at that level.
+# `and` adds conditions that must hold at the same time.
+# Level ok (0) is implicit: it is the state when no rule holds.
+rules:
+  # Level 1, warn: log only.
+  - {metric: gpu.pin_current_max, above: 8.5, for: 1s, level: warn}
+
+  # Level 2, throttle.
+  - {metric: gpu.pin_current_max, above: 9.0, for: 2s, level: throttle}
+  - metric: gpu.pin_current_spread
+    above: 3.0
+    for: 2s
+    level: throttle
+    and:
+      - {metric: gpu.power, above: 200}
+
+  # Level 3, lock clocks.
+  - {metric: gpu.pin_current_max, above: 9.0, for: 5s, at_level: throttle, level: lock_clocks}
+  - {metric: gpu.pin_current_max, above: 9.5, for: 1s, level: lock_clocks}
+
+  # Level 4, pause workloads. The 10.5 A rule is the fast path.
+  - {metric: gpu.pin_current_max, above: 9.2, for: 10s, at_level: lock_clocks, level: pause}
+  - {metric: gpu.pin_current_max, above: 10.5, for: 1s, level: pause}
+
+  # Level 5, power off after a cancelable countdown. The 12 A rule is the
+  # hard trip: it uses settings.poweroff.hard_trip_countdown.
+  - {metric: gpu.pin_current_max, above: 9.5, for: 15s, at_level: pause, level: poweroff}
+  - {metric: gpu.pin_current_max, above: 12.0, for: 1s, level: poweroff, hard_trip: true}
+
+# The actions bound to each level, run in order when the level is entered.
+# Each action plugin validates its own fields.
+levels:
+  warn:
+    actions: []
+  throttle:
+    actions:
+      - {type: gpu_power_limit, percent: 70}
+  lock_clocks:
+    actions:
+      - {type: gpu_power_limit, percent: 50}
+      - {type: gpu_clock_lock}
+  pause:
+    actions:
+      # Freeze the GPU-using workloads, then stop them if the pins stay high.
+      - {type: proxmox_freeze}
+      - {type: proxmox_stop, after: 10s}
+  poweroff:
+    actions:
+      - {type: host_poweroff}
+
+# Observability and alarm plugins. Secrets are never written here: a key
+# ending in _env names the environment variable that holds the value.
+outputs:
+  - {type: prometheus, listen: "127.0.0.1:9101"}
+  - {type: uptime_kuma, push_url_env: KUMA_PUSH_URL, interval: 30s}
+  - {type: telegram, token_env: TG_TOKEN, chat_env: TG_CHAT, min_level: throttle}
+
+# Workloads for the pause action, each {type: lxc or vm, id: <number>}.
+# Empty in the preset: list your own.
+targets:
+  include: []
+  exclude: []
+
+settings:
+  # Step down one level after the metric stays below `below` for `window`.
+  recovery:
+    metric: gpu.pin_current_max
+    below: 8.0
+    window: 60s
+  # This many trips to level 2 or higher within `window` hold the daemon at
+  # level 2 until cleared.
+  latch:
+    trips: 3
+    window: 24h
+  poweroff:
+    # false: the power-off step is a dry run (log, notify, count down, then
+    # do nothing). Arm it only after calibrating the thresholds.
+    armed: false
+    countdown: 60s
+    hard_trip_countdown: 10s
+    cancel_holdoff: 10m

@@ -58,3 +58,5 @@ jobs:
             go version -m "$bin" | tee /dev/stderr | grep -q 'CGO_ENABLED=1'
             "$bin" -version
           done
+      - name: Check the example configs
+        run: make check-examples

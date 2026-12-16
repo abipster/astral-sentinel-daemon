@@ -13,10 +13,10 @@ COMMANDS := astral-sentineld astral-sentinelctl
 
 .PHONY: help
 help: ## List the targets
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
 
 .PHONY: all
-all: lint test build ## Lint, test and build
+all: lint test build check-examples ## Lint, test, build and check the examples
 
 .PHONY: build
 build: $(addprefix $(BIN_DIR)/,$(COMMANDS)) ## Build both commands into bin/ (cgo)
@@ -27,6 +27,14 @@ $(BIN_DIR)/%: FORCE
 .PHONY: test
 test: ## Run the unit tests with the race detector
 	$(GO) test -race -count=1 ./...
+
+.PHONY: check-examples
+check-examples: $(BIN_DIR)/astral-sentineld ## Validate the example configs with the check command
+	@# The examples name these variables for their secrets; check needs them set.
+	@for f in examples/*.yaml; do \
+		KUMA_PUSH_URL=example TG_TOKEN=example TG_CHAT=example \
+			$(BIN_DIR)/astral-sentineld check $$f || exit 1; \
+	done
 
 .PHONY: lint
 lint: ## Run golangci-lint
