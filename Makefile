@@ -9,6 +9,12 @@ export CGO_ENABLED := 1
 
 COMMANDS := astral-sentineld astral-sentinelctl
 
+# Install paths. Fixed: no PREFIX for the unit. DESTDIR is prepended to each.
+DESTDIR     ?=
+BIN_INSTALL ?= /usr/local/bin
+UNIT_DIR    ?= /etc/systemd/system
+CONF_DIR    ?= /etc/astral-sentinel
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -23,6 +29,31 @@ build: $(addprefix $(BIN_DIR)/,$(COMMANDS)) ## Build both commands into bin/ (cg
 
 $(BIN_DIR)/%: FORCE
 	$(GO) build -trimpath -o $@ ./cmd/$*
+
+.PHONY: install
+install: build ## Install binaries, unit and config (DESTDIR honoured; keeps existing config and env)
+	install -d -m 0755 $(DESTDIR)$(BIN_INSTALL) $(DESTDIR)$(UNIT_DIR) $(DESTDIR)$(CONF_DIR)
+	install -m 0755 $(BIN_DIR)/astral-sentineld $(BIN_DIR)/astral-sentinelctl $(DESTDIR)$(BIN_INSTALL)/
+	install -m 0644 deploy/systemd/astral-sentineld.service $(DESTDIR)$(UNIT_DIR)/
+	install -m 0644 deploy/env/astral-sentinel.env.example $(DESTDIR)$(CONF_DIR)/env.example
+	@# Config and env are installed only when absent, so a reinstall keeps operator edits.
+	[ -e $(DESTDIR)$(CONF_DIR)/astral-sentinel.yaml ] || install -m 0644 examples/astral-sentinel.yaml $(DESTDIR)$(CONF_DIR)/astral-sentinel.yaml
+	[ -e $(DESTDIR)$(CONF_DIR)/env ] || install -m 0600 deploy/env/astral-sentinel.env.example $(DESTDIR)$(CONF_DIR)/env
+
+.PHONY: uninstall
+uninstall: ## Remove the binaries and unit (PURGE=1 also removes /etc/astral-sentinel: config and secrets)
+	@echo "If the unit runs, stop and disable it first: systemctl disable --now astral-sentineld"
+	rm -f $(DESTDIR)$(BIN_INSTALL)/astral-sentineld $(DESTDIR)$(BIN_INSTALL)/astral-sentinelctl $(DESTDIR)$(UNIT_DIR)/astral-sentineld.service
+	@if [ "$(PURGE)" = 1 ]; then \
+		rm -rf $(DESTDIR)$(CONF_DIR); \
+		echo "removed $(DESTDIR)$(CONF_DIR) (PURGE=1)"; \
+	else \
+		echo "kept $(DESTDIR)$(CONF_DIR): it holds the config and the secrets (PURGE=1 removes it)"; \
+	fi
+
+.PHONY: check-install
+check-install: ## Test install and uninstall under a temporary DESTDIR (REQUIRE_SYSTEMD=1 makes systemd-analyze mandatory)
+	sh scripts/check-install.sh
 
 .PHONY: test
 test: ## Run the unit tests with the race detector
