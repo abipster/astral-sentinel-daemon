@@ -29,6 +29,61 @@ make check-examples  # validate the example configs
 make         # list every target
 ```
 
+## Install
+
+The daemon runs as a root systemd service (it needs root for sysfs, NVML and
+power-off). `make install` builds the binaries and installs:
+
+| Path                                           | Mode | Notes                      |
+| ---------------------------------------------- | ---- | -------------------------- |
+| `/usr/local/bin/astral-sentineld`              | 0755 | the daemon                 |
+| `/usr/local/bin/astral-sentinelctl`            | 0755 | the client                 |
+| `/etc/systemd/system/astral-sentineld.service` | 0644 | the unit                   |
+| `/etc/astral-sentinel/astral-sentinel.yaml`    | 0644 | config, only if absent     |
+| `/etc/astral-sentinel/env`                     | 0600 | secrets, only if absent    |
+| `/etc/astral-sentinel/env.example`             | 0644 | refreshed on every install |
+
+`make install` builds first, so run it where root can find the Go toolchain
+and gcc, for example `sudo env PATH="$PATH" make install`. `DESTDIR` is
+honoured for every path: `make install DESTDIR=/tmp/stage` stages a tree.
+
+### First run
+
+1. Fill in the secrets. Names are in `/etc/astral-sentinel/env`:
+   `KUMA_PUSH_URL`, `TG_TOKEN`, `TG_CHAT`. The file is root-only: keep it 0600.
+2. Review `/etc/astral-sentinel/astral-sentinel.yaml`. Power-off ships unarmed
+   (`settings.poweroff.armed: false`); leave it that way until the thresholds
+   are calibrated on your host.
+3. Check the config and the secrets without starting the daemon:
+   `sudo sh -c 'set -a && . /etc/astral-sentinel/env && astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml'`
+4. Load and start the unit:
+   `sudo systemctl daemon-reload && sudo systemctl enable --now astral-sentineld`
+
+The unit runs `check` before it starts, so an invalid config or an empty
+secret stops the start. Until the daemon's `run` command lands, the binary
+exits with "not implemented yet" and the unit cannot run for real.
+
+### Uninstall
+
+```sh
+sudo systemctl disable --now astral-sentineld
+sudo make uninstall          # removes the binaries and the unit
+sudo make uninstall PURGE=1  # also removes /etc/astral-sentinel (config and secrets)
+```
+
+Uninstall keeps `/etc/astral-sentinel` by default, so a later reinstall picks
+up your config and secrets.
+
+### Upgrade
+
+1. `sudo systemctl stop astral-sentineld`
+2. `sudo env PATH="$PATH" make install`. Your config and env are not changed.
+3. Diff `/etc/astral-sentinel/env.example` and `examples/astral-sentinel.yaml`
+   from the new checkout against your own copies, and add any new names or keys.
+4. `sudo systemctl daemon-reload`
+5. `sudo sh -c 'set -a && . /etc/astral-sentinel/env && astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml'`
+6. `sudo systemctl start astral-sentineld`
+
 ## Configuration
 
 The config is a YAML file with `version: 1` at the top. The default preset,
