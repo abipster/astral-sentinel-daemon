@@ -1,0 +1,18 @@
+# A small valid config, used by the tests and the check command example.
+version: 1
+sources: [astral_hwmon, nvml]
+rules:
+  - {metric: gpu.pin_current_max, above: 9.0, for: 2s, level: throttle}
+  - {metric: gpu.pin_current_max, above: 9.5, for: 5s, at_level: throttle, level: lock_clocks}
+levels:
+  throttle:
+    actions:
+      - {type: gpu_power_limit, percent: 70}
+outputs:
+  - {type: telegram, token_env: AST_TEST_TOKEN, min_level: throttle}
+targets:
+  include:
+    - {type: lxc, id: 101}
+settings:
+  poweroff:
+    countdown: 30s

@@ -1,0 +1,7 @@
+version: 1
+sources: [astral_hwmon]
+rules:
+  - {metric: gpu.pin_current_max, above: 9.0, for: 2s, level: throttle}
+targets:
+  include: []
+  only: [{type: vm, id: 100}]
