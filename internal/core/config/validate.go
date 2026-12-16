@@ -106,20 +106,20 @@ func validateLevels(e *errs, levels Levels) {
 }
 
 // validateBlock checks the parts of a plugin block that core owns: the type
-// name, and that every *_env key names an environment variable.
+// name, the block's YAML (no duplicate keys, no alias cycles), and that every
+// *_env key, at any depth, names an environment variable.
 func validateBlock(e *errs, path string, b RawBlock) {
 	if b.Type == "" {
 		e.add(field(path, "type"), 0, "required: the plugin name")
 		return
 	}
-	refs, err := envRefs(b)
-	if err != nil {
-		e.add(path, 0, "%v", err)
+	refs, ok := inspectBlock(e, path, b)
+	if !ok {
 		return
 	}
 	for _, r := range refs {
 		if !validEnvName(r.Var) {
-			e.add(field(path, r.Key), 0, "must name an environment variable, such as %s", "TG_TOKEN")
+			e.add(r.Path, 0, "must name an environment variable, such as %s", "TG_TOKEN")
 		}
 	}
 }

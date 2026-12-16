@@ -151,6 +151,31 @@ rules: [{metric: m, above: 9, above: 8, for: 2s, level: throttle}]`},
 		{name: "missing value", path: "rules[0].metric", yaml: `version: 1
 sources: [a]
 rules: [{metric: , above: 9, for: 2s, level: throttle}]`},
+		{name: "rule without above", path: "rules[0].above", yaml: `version: 1
+sources: [a]
+rules: [{metric: m, for: 1s, level: poweroff}]`},
+		{name: "rule without for", path: "rules[0].for", yaml: `version: 1
+sources: [a]
+rules: [{metric: m, above: 9, level: throttle}]`},
+		{name: "condition without above", path: "rules[0].and[0].above", yaml: `version: 1
+sources: [a]
+rules: [{metric: m, above: 9, for: 1s, level: throttle, and: [{metric: gpu.power}]}]`},
+		{name: "target without id", path: "targets.include[0].id", yaml: minimal + `targets: {include: [{type: vm}]}`},
+		{name: "null and", path: "rules[0].and", yaml: `version: 1
+sources: [a]
+rules: [{metric: m, above: 9, for: 1s, level: throttle, and: null}]`},
+		{name: "null levels", path: "levels", yaml: minimal + "levels:\n"},
+		{name: "null settings", path: "settings", yaml: minimal + "settings: ~\n"},
+		{name: "null output", path: "outputs[0]", yaml: minimal + "outputs: [~]\n"},
+		{name: "duplicate key nested in a plugin block", path: "outputs[0].auth.user", yaml: minimal + `outputs:
+  - type: demo
+    auth:
+      user: a
+      user: b
+`},
+		{name: "alias cycle in a plugin block", path: "outputs[0].loop", yaml: minimal + `outputs:
+  - &a {type: demo, loop: *a}
+`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -390,22 +415,66 @@ rules:
 	if fileErr == nil || apiErr == nil {
 		t.Fatalf("file error = %v, API error = %v, want both", fileErr, apiErr)
 	}
-	if fileErr.Error() != apiErr.Error() {
-		t.Errorf("file error:\n%v\nAPI error:\n%v", fileErr, apiErr)
+	// Same problems; only the file error knows the line.
+	var fileList, apiList Errors
+	errors.As(fileErr, &fileList)
+	errors.As(apiErr, &apiList)
+	if len(fileList) != len(apiList) {
+		t.Fatalf("file error:\n%v\nAPI error:\n%v", fileErr, apiErr)
+	}
+	for i := range fileList {
+		if fileList[i].Path != apiList[i].Path || fileList[i].Message != apiList[i].Message {
+			t.Errorf("file error:\n%v\nAPI error:\n%v", fileErr, apiErr)
+		}
+		if fileList[i].Line != 4 {
+			t.Errorf("file error line = %d, want 4", fileList[i].Line)
+		}
 	}
 }
 
 func TestValidateReportsEveryProblem(t *testing.T) {
+	// invalid.yaml has a decode problem (rules[0]) and a semantic one
+	// (rules[1]): both are reported, in file order, with their lines.
 	_, err := parseFile(t, "invalid.yaml")
-	wantPath(t, err, "rules[0].abov")
+	want := "rules[0].abov: unknown field (line 5)\n" +
+		"rules[0].above: required (line 5)\n" +
+		"rules[1].level: unknown level \"meltdown\", the levels are warn, throttle, lock_clocks, pause, poweroff (line 6)"
+	if err == nil || err.Error() != want {
+		t.Errorf("error =\n%v\nwant\n%s", err, want)
+	}
+
+	// A field that failed to decode is reported once, not again by Validate.
+	_, err = parseString(t, `version: 1
+sources: [a]
+rules: [{metric: m, above: 9, for: soon, level: throttle}]`)
+	if got := paths(t, err); !slices.Equal(got, []string{"rules[0].for"}) {
+		t.Errorf("paths = %q, want only rules[0].for\n%v", got, err)
+	}
 
 	c := valid()
 	c.Rules[0].For = 0
 	c.Settings.Latch.Trips = 0
 	got := paths(t, Validate(c))
-	want := []string{"rules[0].for", "settings.latch.trips"}
-	if !slices.Equal(got, want) {
+	if want := []string{"rules[0].for", "settings.latch.trips"}; !slices.Equal(got, want) {
 		t.Errorf("paths = %q, want %q", got, want)
+	}
+}
+
+func TestAliasExpansionIsCapped(t *testing.T) {
+	// Each level is ten copies of the one before: 10^9 values if expanded.
+	var b strings.Builder
+	b.WriteString(minimal + "outputs:\n  - type: demo\n    l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&b, "    l%d: &l%d [*l%d, *l%d, *l%d, *l%d, *l%d, *l%d, *l%d, *l%d, *l%d, *l%d]\n",
+			i, i, i-1, i-1, i-1, i-1, i-1, i-1, i-1, i-1, i-1, i-1)
+	}
+	start := time.Now()
+	_, err := parseString(t, b.String())
+	if err == nil || !strings.Contains(err.Error(), "expands to more than") {
+		t.Fatalf("error = %v, want the expansion cap", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Parse took %s", d)
 	}
 }
 
@@ -413,5 +482,19 @@ func TestErrorShowsLine(t *testing.T) {
 	_, err := parseFile(t, "unknown_rule.yaml")
 	if !strings.Contains(err.Error(), "rules[1].delay: unknown field (line 5)") {
 		t.Errorf("error = %q, want the path and line", err)
+	}
+
+	// Validate errors get the line of their field.
+	_, err = parseString(t, minimal+`settings:
+  latch:
+    trips: 0
+outputs:
+  - type: demo
+    auth: {token_env: "a b"}
+`)
+	for _, s := range []string{"settings.latch.trips: must be at least 1 (line 7)", "outputs[0].auth.token_env: must name an environment variable, such as TG_TOKEN (line 10)"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("error =\n%v\nwant it to hold %q", err, s)
+		}
 	}
 }

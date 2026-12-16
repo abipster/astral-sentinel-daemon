@@ -63,13 +63,13 @@ func (l LevelName) Rank() int {
 // Rule enters Level when Metric stays above Above for For.
 type Rule struct {
 	// Metric is the reading to compare, as a source names it.
-	Metric string `yaml:"metric"`
+	Metric string `yaml:"metric,required"`
 	// Above is the threshold. The rule holds while the reading is above it.
-	Above float64 `yaml:"above"`
+	Above float64 `yaml:"above,required"`
 	// For is the dwell: how long the rule must hold before Level is entered.
-	For time.Duration `yaml:"for"`
+	For time.Duration `yaml:"for,required"`
 	// Level is the level the rule enters.
-	Level LevelName `yaml:"level"`
+	Level LevelName `yaml:"level,required"`
 	// AtLevel, when set, makes the rule apply only while the daemon is
 	// already at that level ("still above 9.0 A at level 2"). It must be
 	// lower than Level.
@@ -83,8 +83,8 @@ type Rule struct {
 
 // Condition is an extra comparison inside a rule.
 type Condition struct {
-	Metric string  `yaml:"metric"`
-	Above  float64 `yaml:"above"`
+	Metric string  `yaml:"metric,required"`
+	Above  float64 `yaml:"above,required"`
 }
 
 // Level holds the actions bound to one level.
@@ -137,8 +137,8 @@ const (
 
 // Target names one workload by type and ID.
 type Target struct {
-	Type TargetType `yaml:"type"`
-	ID   int        `yaml:"id"`
+	Type TargetType `yaml:"type,required"`
+	ID   int        `yaml:"id,required"`
 }
 
 // Settings holds the policy timings and the power-off arming flag.

@@ -101,6 +101,43 @@ func TestSecretWrittenInline(t *testing.T) {
 	if strings.Contains(err.Error(), "not-a-variable-name") {
 		t.Fatalf("error repeats the value that looks like a secret: %v", err)
 	}
+
+	// The same value with a tag that YAML cannot convert must not leak
+	// through a decoder message either.
+	for _, tag := range []string{"!!int", "!!float", "!!bool", "!!binary"} {
+		t.Run(tag, func(t *testing.T) {
+			_, err := parseString(t, minimal+"outputs:\n  - {type: telegram, token_env: "+tag+` "123456:not-a-variable-name"}`+"\n")
+			if err == nil {
+				t.Fatal("got no error")
+			}
+			if strings.Contains(err.Error(), "123456") {
+				t.Fatalf("error repeats the value that looks like a secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestNestedEnvRefs(t *testing.T) {
+	cfg, err := parseString(t, minimal+`outputs:
+  - type: demo
+    auth: {token_env: AST_NESTED}
+    hosts:
+      - {url_env: AST_LIST}
+`)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	err = CheckSecrets(cfg, env(map[string]string{"AST_LIST": "x"}))
+	wantPath(t, err, "outputs[0].auth.token_env")
+	if strings.Contains(err.Error(), "AST_LIST") {
+		t.Errorf("a set variable was reported: %v", err)
+	}
+	if CheckSecrets(cfg, env(map[string]string{"AST_LIST": "x", "AST_NESTED": "y"})) != nil {
+		t.Error("CheckSecrets failed with every variable set")
+	}
+
+	_, err = parseString(t, minimal+"outputs: [{type: demo, auth: {token_env: 'not a name'}}]\n")
+	wantPath(t, err, "outputs[0].auth.token_env")
 }
 
 func TestEnvRefs(t *testing.T) {
@@ -112,7 +149,7 @@ func TestEnvRefs(t *testing.T) {
 	for _, r := range EnvRefs(cfg) {
 		got = append(got, r.Path+"="+r.Var)
 	}
-	want := "outputs[1].push_url_env=KUMA_PUSH_URL outputs[2].chat_env=TG_CHAT outputs[2].token_env=TG_TOKEN"
+	want := "outputs[1].push_url_env=KUMA_PUSH_URL outputs[2].token_env=TG_TOKEN outputs[2].chat_env=TG_CHAT"
 	if strings.Join(got, " ") != want {
 		t.Errorf("EnvRefs = %q, want %q", got, want)
 	}

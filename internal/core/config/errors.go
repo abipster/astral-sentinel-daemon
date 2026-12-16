@@ -67,3 +67,12 @@ func field(parent, key string) string {
 func index(parent string, i int) string {
 	return fmt.Sprintf("%s[%d]", parent, i)
 }
+
+// parent returns the path one step up: "rules" for "rules[1]" and "rules[1]"
+// for "rules[1].above".
+func parent(path string) string {
+	if i := strings.LastIndexAny(path, ".["); i >= 0 {
+		return path[:i]
+	}
+	return ""
+}
