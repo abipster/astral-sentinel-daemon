@@ -17,8 +17,9 @@ const SchemaVersion = 1
 type Config struct {
 	// Version is the schema version. It must be SchemaVersion.
 	Version int `yaml:"version"`
-	// Sources lists the reading sources to enable, by name.
-	Sources []string `yaml:"sources"`
+	// Sources lists the reading sources to enable. An entry is a bare name
+	// (Raw is nil) or a mapping with a type key and the source's options.
+	Sources []RawBlock `yaml:"sources"`
 	// Rules decide when each level is entered.
 	Rules []Rule `yaml:"rules"`
 	// Levels binds actions to levels, in the fixed order of LevelOrder.
@@ -110,13 +111,14 @@ func (ls Levels) Get(name LevelName) (Level, bool) {
 	return Level{}, false
 }
 
-// RawBlock is a plugin block (an output or an action), kept as it was
-// written. The plugin host decodes and validates Raw for the plugin named by
-// Type.
+// RawBlock is a plugin block (a source, an output or an action), kept as it
+// was written. The plugin host decodes and validates Raw for the plugin named
+// by Type. A source written as a bare name has a nil Raw.
 type RawBlock struct {
 	// Type names the plugin.
 	Type string
-	// Raw is the whole block, type key included, as YAML.
+	// Raw is the whole block, type key included, as YAML. It is nil for a
+	// source written as a bare name.
 	Raw []byte
 }
 

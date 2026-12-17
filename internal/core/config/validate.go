@@ -33,19 +33,23 @@ func Validate(c *Config) error {
 	return e.err()
 }
 
-func validateSources(e *errs, sources []string) {
+func validateSources(e *errs, sources []RawBlock) {
 	if len(sources) == 0 {
 		e.add("sources", 0, "required: list at least one source")
 	}
 	seen := map[string]bool{}
 	for i, s := range sources {
+		p := index("sources", i)
 		switch {
-		case s == "":
-			e.add(index("sources", i), 0, "must be a source name")
-		case seen[s]:
-			e.add(index("sources", i), 0, "duplicate source %q", s)
+		case s.Type == "":
+			e.add(p, 0, "must be a source name")
+		case seen[s.Type]:
+			e.add(p, 0, "duplicate source %q", s.Type)
 		}
-		seen[s] = true
+		seen[s.Type] = true
+		if s.Raw != nil {
+			validateBlock(e, p, s)
+		}
 	}
 }
 
@@ -100,7 +104,11 @@ func validateLevels(e *errs, levels Levels) {
 		}
 		last = max(last, rank)
 		for j, a := range l.Actions {
-			validateBlock(e, index(field(p, "actions"), j), a)
+			ap := index(field(p, "actions"), j)
+			validateBlock(e, ap, a)
+			if _, _, err := SplitTimeout(a.Raw); err != nil {
+				e.add(field(ap, TimeoutKey), 0, "%v", err)
+			}
 		}
 	}
 }

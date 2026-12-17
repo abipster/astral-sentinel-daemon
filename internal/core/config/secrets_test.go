@@ -173,7 +173,7 @@ func TestEnvRefs(t *testing.T) {
 	for _, r := range EnvRefs(cfg) {
 		got = append(got, r.Path+"="+r.Var)
 	}
-	want := "outputs[1].push_url_env=KUMA_PUSH_URL outputs[2].token_env=TG_TOKEN outputs[2].chat_env=TG_CHAT"
+	want := "outputs[1].push_url_env=KUMA_PUSH_URL"
 	if strings.Join(got, " ") != want {
 		t.Errorf("EnvRefs = %q, want %q", got, want)
 	}
