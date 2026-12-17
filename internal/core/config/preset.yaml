@@ -25,7 +25,7 @@ rules:
 
   # Level 2, throttle.
   - {metric: gpu.pin_current_max, above: 9.0, for: 2s, level: throttle}
-  - metric: gpu.pin_current_spread
+  - metric: gpu.pin_spread
     above: 3.0
     for: 2s
     level: throttle
