@@ -21,6 +21,7 @@ type state struct {
 	snap      *plugin.Snapshot // nil before the first Observe
 	level     int
 	levelName string
+	levelAt   time.Time // when level was taken; an older one never replaces it
 	haveLevel bool
 	events    map[string]uint64
 }

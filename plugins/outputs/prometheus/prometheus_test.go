@@ -269,6 +269,25 @@ func TestPrometheus_HandleUpdatesLevelAndCountsEvents(t *testing.T) {
 	mustHave(t, scrape(t, o), "astral_level 0", `astral_level_info{name="ok"} 1`)
 }
 
+func TestPrometheus_OlderEventNeverOverwritesNewerLevel(t *testing.T) {
+	o := newOutput(t, "")
+	ctx := context.Background()
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// An event queued before the snapshot that carries the newer level.
+	_ = o.Handle(ctx, plugin.Event{At: t0, Kind: plugin.EventLevelChange, Level: 4, LevelName: "cut"})
+	o.Observe(plugin.Snapshot{At: t0.Add(time.Second), Level: 2, LevelName: "throttle"})
+	mustHave(t, scrape(t, o), "astral_level 2", `astral_level_info{name="throttle"} 1`)
+
+	// A newer event still wins over the snapshot.
+	_ = o.Handle(ctx, plugin.Event{At: t0.Add(2 * time.Second), Kind: plugin.EventLevelChange, Level: 3, LevelName: "vm"})
+	mustHave(t, scrape(t, o), "astral_level 3", `astral_level_info{name="vm"} 1`)
+
+	// An older snapshot never overwrites a newer event.
+	o.Observe(plugin.Snapshot{At: t0.Add(time.Second), Level: 1, LevelName: "warn"})
+	mustHave(t, scrape(t, o), "astral_level 3", `astral_level_info{name="vm"} 1`)
+}
+
 func TestPrometheus_ValueNeverReplacesAnotherFamily(t *testing.T) {
 	o := newOutput(t, "")
 	o.Observe(plugin.Snapshot{Level: 2, Values: map[string]float64{"level": 99, "a.b_c": 1, "a_b.c": 2}})
