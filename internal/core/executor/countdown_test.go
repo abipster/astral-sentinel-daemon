@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -284,13 +285,14 @@ func TestCountdown_AbortOnRecoveryOrSignalLoss(t *testing.T) {
 	}
 }
 
-// A second PoweroffStart while a countdown runs is ignored.
+// A second PoweroffStart that is not a hard trip is ignored while a
+// countdown runs.
 func TestCountdown_SecondStartIsIgnored(t *testing.T) {
 	h := newHarness(t, ladder())
 	h.start()
 	h.poweroffStart(time.Minute, true, false)
-	h.poweroffStart(10*time.Second, true, true)
-	if st := h.ex.Status(); st.Countdown.HardTrip || st.Counters.CountdownsStarted != 1 {
+	h.poweroffStart(10*time.Second, true, false)
+	if st := h.ex.Status(); st.Countdown.HardTrip || st.Countdown.Deadline != t0.Add(time.Minute) || st.Counters.CountdownsStarted != 1 {
 		t.Errorf("status = %+v, want the first countdown kept", st)
 	}
 }
@@ -582,5 +584,103 @@ func TestCancel_AfterDryRunCountdownEnded(t *testing.T) {
 				t.Errorf("second Cancel = %v, want ErrNoCountdown", err)
 			}
 		})
+	}
+}
+
+// Decision A: a hard-trip PoweroffStart that ends sooner shortens the
+// running countdown, with its event first (Rule 3).
+func TestCountdown_HardTripShortensTheRunningDeadline(t *testing.T) {
+	h := newHarness(t, ladder())
+	h.start()
+	h.poweroffStart(time.Minute, true, false)
+	h.waitPhase(executor.PhaseCountdownStarted, 1)
+	h.clock.Advance(20 * time.Second) // t0+20s
+	h.poweroffStart(10*time.Second, true, true)
+	h.waitPhase(executor.PhaseCountdownStarted, 2)
+	st := h.ex.Status()
+	if !st.Countdown.HardTrip || !st.Countdown.Deadline.Equal(t0.Add(30*time.Second)) ||
+		st.Countdown.State != executor.CountdownCounting || st.Counters.CountdownsStarted != 1 {
+		t.Fatalf("countdown = %+v, counters %+v, want counting to t0+30s as a hard trip", st.Countdown, st.Counters)
+	}
+
+	h.clock.Advance(9 * time.Second)
+	settle()
+	if h.poweroffCalls() != 0 {
+		t.Fatal("power-off before the shortened deadline")
+	}
+	h.clock.Advance(time.Second)
+	if !h.log.WaitCalls(1, wait) {
+		t.Fatal("no power-off at the shortened deadline")
+	}
+	// The hard-trip event reached the outputs before the power-off.
+	got := phases(h.rec.Events())
+	if i := slices.Index(got, string(executor.PhaseCountdownStarted)); i != 0 ||
+		slices.Index(got[1:], string(executor.PhaseCountdownStarted)) >= slices.Index(got[1:], string(executor.PhasePoweroff)) {
+		t.Errorf("phases = %v, want both countdown_started before poweroff", got)
+	}
+	if n := len(h.rec.Phase(executor.PhaseCountdownAborted)); n != 0 {
+		t.Errorf("countdown_aborted events = %d, want none", n)
+	}
+}
+
+// A hard trip whose deadline is not earlier is ignored.
+func TestCountdown_HardTripWithALaterDeadlineIsIgnored(t *testing.T) {
+	h := newHarness(t, ladder())
+	h.start()
+	h.poweroffStart(30*time.Second, true, false)
+	h.waitPhase(executor.PhaseCountdownStarted, 1)
+	h.clock.Advance(25 * time.Second)
+	h.poweroffStart(10*time.Second, true, true) // ends at t0+35s, after t0+30s
+	st := h.ex.Status()
+	if st.Countdown.HardTrip || !st.Countdown.Deadline.Equal(t0.Add(30*time.Second)) {
+		t.Fatalf("countdown = %+v, want the first deadline kept", st.Countdown)
+	}
+	if n := len(h.rec.Phase(executor.PhaseCountdownStarted)); n != 1 {
+		t.Errorf("countdown_started events = %d, want 1", n)
+	}
+	h.clock.Advance(5 * time.Second)
+	if !h.log.WaitCalls(1, wait) {
+		t.Fatal("no power-off at the original deadline")
+	}
+}
+
+// Cancel still works after a shortening, and the new timer is stopped.
+func TestCancel_AfterShorteningStopsTheCountdown(t *testing.T) {
+	h := newHarness(t, ladder())
+	h.start()
+	h.poweroffStart(time.Minute, true, false)
+	h.poweroffStart(10*time.Second, true, true)
+	h.waitPhase(executor.PhaseCountdownStarted, 2)
+	if err := h.ex.Cancel(h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	settle()
+	if h.poweroffCalls() != 0 {
+		t.Fatal("power-off after cancel")
+	}
+	if h.clock.Pending() != 0 {
+		t.Errorf("%d timers left", h.clock.Pending())
+	}
+	if st := h.ex.Status(); st.Countdown.State != executor.CountdownIdle || st.Counters.CountdownsCancelled != 1 {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// A hard trip whose deadline has already passed fires at once, and one that
+// arrives after the timer fired changes nothing.
+func TestCountdown_HardTripAlreadyDueFiresAtOnce(t *testing.T) {
+	h := newHarness(t, ladder())
+	h.start()
+	h.poweroffStart(time.Minute, true, false)
+	h.waitPhase(executor.PhaseCountdownStarted, 1)
+	h.ex.Submit(policy.PoweroffStart{At: t0.Add(-time.Minute), Countdown: 10 * time.Second, Armed: true, HardTrip: true})
+	if !h.log.WaitCalls(1, wait) {
+		t.Fatal("an overdue hard trip did not fire at once")
+	}
+	h.ex.Submit(policy.PoweroffStart{At: t0, Countdown: time.Second, Armed: true, HardTrip: true})
+	settle()
+	if h.poweroffCalls() != 1 {
+		t.Errorf("power-off calls = %d, want 1", h.poweroffCalls())
 	}
 }
