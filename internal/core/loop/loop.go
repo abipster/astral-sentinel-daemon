@@ -168,13 +168,18 @@ func (l *Loop) run(ctx context.Context) error {
 func (l *Loop) tick() {
 	start := l.clock.Now()
 	results := l.readRound(l.opt.ReadDeadline)
-	out := l.av.Step(start, results)
+	// The tick's time is taken after the reads, not at start: a source
+	// stamps Sample.At with the clock inside Read, so a time taken before
+	// the reads is older than every reading, and the engine would drop them
+	// all as read in the future. start only measures the latency.
+	now := l.clock.Now()
+	out := l.av.Step(now, results)
 	readings := policy.FromSamples(out.Samples...)
 
 	l.engMu.Lock()
-	evs := l.eng.Step(start, readings)
+	evs := l.eng.Step(now, readings)
 	state := l.eng.State()
-	l.fanOutLocked(start, out.Events, evs)
+	l.fanOutLocked(now, out.Events, evs)
 	l.engMu.Unlock()
 
 	end := l.clock.Now()
@@ -184,7 +189,7 @@ func (l *Loop) tick() {
 		l.notify(sdnotify.Ready)
 	}
 	l.observe(Observation{
-		At: start, Readings: policy.Derive(readings), Engine: state, Availability: out.Status, Stats: stats,
+		At: now, Readings: policy.Derive(readings), Engine: state, Availability: out.Status, Stats: stats,
 	})
 }
 

@@ -664,3 +664,45 @@ func TestNew_BadOptions(t *testing.T) {
 		t.Errorf("defaults: %v", err)
 	}
 }
+
+// TestLoop_SamplesStampedDuringTheReadEscalate covers real sources, which
+// stamp Sample.At with the clock inside Read: time passes during the read.
+// The engine must still know those readings, so a breach escalates.
+func TestLoop_SamplesStampedDuringTheReadEscalate(t *testing.T) {
+	cfg := &config.Config{
+		Version: 1, Sources: []config.RawBlock{{Type: "pins"}},
+		Rules:    []config.Rule{{Metric: policy.MetricPinCurrentMax, Above: 9, For: 200 * time.Millisecond, Level: config.LevelPoweroff}},
+		Settings: config.DefaultSettings(),
+	}
+	eng, err := policy.New(cfg, policy.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	src := &looptest.Source{SourceName: "pins", ReadFunc: func(context.Context) (plugin.Sample, error) {
+		h.clock.Advance(time.Millisecond) // the read takes time
+		return plugin.Sample{At: h.clock.Now(), Values: pinValues(10)}, nil
+	}}
+	h.srcs = []plugin.Source{src}
+	l, err := loop.New(h.srcs, h.av, eng, h.dsp, h.exe, withNotifier(withClock(h.opt, h.clock), h.note))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- l.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	}()
+	h.clock.WaitTickers(1, wait)
+	for i := range 3 {
+		h.clock.Advance(200 * time.Millisecond)
+		looptest.WaitFor(wait, func() bool { return l.Stats().Ticks == uint64(i+1) })
+	}
+	if s := l.EngineState(); s.Level != config.LevelPoweroff {
+		t.Fatalf("engine state = %+v, want poweroff: readings stamped during the read were dropped", s)
+	}
+}
