@@ -209,7 +209,7 @@ type outputEntry struct {
 
 // run delivers queued events one at a time until the queue is closed and
 // empty, or abort is done. A Handle call gets abort's cancelation too.
-func (o *outputEntry) run(timeout time.Duration, abort context.Context) {
+func (o *outputEntry) run(abort context.Context, timeout time.Duration) {
 	defer close(o.workerDone)
 	for ev := range o.queue {
 		if abort.Err() != nil {

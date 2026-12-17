@@ -260,7 +260,7 @@ func (h *Host) Start(ctx context.Context) error {
 		h.workers.Add(1)
 		go func() {
 			defer h.workers.Done()
-			o.run(h.timeout, h.abort)
+			o.run(h.abort, h.timeout)
 		}()
 	}
 	return nil
