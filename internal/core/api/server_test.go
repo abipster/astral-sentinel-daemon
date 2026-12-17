@@ -48,9 +48,11 @@ func startServe(t *testing.T, path string) *running {
 	r := &running{cancel: cancel, done: make(chan error, 1)}
 	go func() { r.done <- s.Serve(ctx) }()
 	deadline := time.Now().Add(5 * time.Second)
+	client := socketClient(path)
 	for {
-		if c, err := net.Dial("unix", path); err == nil {
-			_ = c.Close()
+		// Ready means answering HTTP, which is after the mode is applied.
+		if resp, err := client.Get("http://unix/v1/status"); err == nil {
+			_ = resp.Body.Close()
 			return r
 		}
 		select {
@@ -93,7 +95,8 @@ func TestServe_ModeAndRequest(t *testing.T) {
 		t.Fatalf("mode = %v", fi.Mode().Perm())
 	}
 	di, err := os.Stat(filepath.Dir(path))
-	if err != nil || di.Mode().Perm() != 0o750 {
+	// The umask may only remove bits from 0750.
+	if err != nil || di.Mode().Perm()&^0o750 != 0 {
 		t.Fatalf("dir mode = %v, %v", di.Mode().Perm(), err)
 	}
 	resp, err := socketClient(path).Get("http://unix/v1/status")

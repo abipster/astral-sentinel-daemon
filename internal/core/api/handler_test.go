@@ -283,3 +283,39 @@ func TestWriteJSON_EncodeFailure(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestCancel_BusyWhileOneHangs(t *testing.T) {
+	block := make(chan struct{})
+	s := newTestServer(t, fakeProvider{}, &hangingCanceler{block: block}, t0)
+	if rec := do(s.Handler(), "POST", "/v1/cancel"); rec.Code != 503 {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	rec := do(s.Handler(), "POST", "/v1/cancel")
+	if rec.Code != 503 || decode(t, rec)["error"].(map[string]any)["code"] != "cancel_busy" {
+		t.Fatalf("second: %d %s", rec.Code, rec.Body)
+	}
+	close(block)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec := do(s.Handler(), "POST", "/v1/cancel"); rec.Code == 200 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("slot never freed")
+}
+
+func TestCancel_ContextErrorIsTimeout(t *testing.T) {
+	c := &ctxErrCanceler{}
+	rec := do(newTestServer(t, fakeProvider{}, c, t0).Handler(), "POST", "/v1/cancel")
+	if rec.Code != 503 || decode(t, rec)["error"].(map[string]any)["code"] != "cancel_timeout" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+type ctxErrCanceler struct{}
+
+func (ctxErrCanceler) CancelPoweroff(ctx context.Context, _ string) (CancelResult, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}

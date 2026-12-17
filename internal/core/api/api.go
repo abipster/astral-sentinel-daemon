@@ -76,7 +76,9 @@ type Store struct {
 	p atomic.Pointer[Status]
 }
 
-// Set replaces the snapshot. The caller must not modify s afterwards.
+// Set replaces the snapshot. Readers share the Sources slice, the Values map
+// and the Countdown pointer of st, so the caller must not modify them
+// afterwards.
 func (s *Store) Set(st Status) {
 	s.p.Store(&st)
 }

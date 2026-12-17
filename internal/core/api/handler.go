@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"net/http"
 	"time"
 )
 
-// maxCancelBody is how much of a cancel request body is read and dropped.
+// maxCancelBody caps how much of a cancel request body the server drains.
 const maxCancelBody = 1 << 10
 
 // Handler returns the HTTP handler, for tests with httptest.
@@ -113,7 +112,18 @@ type cancelJSON struct {
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxCancelBody))
+	// The body is ignored and never read here, so a client that stalls
+	// mid-body cannot delay the cancel; the server caps what it drains.
+	r.Body = http.MaxBytesReader(w, r.Body, maxCancelBody)
+
+	// Only one canceler call runs at a time: a canceler that ignores its
+	// context cannot pile up goroutines through repeated requests.
+	select {
+	case s.cancelSlot <- struct{}{}:
+	default:
+		writeError(w, http.StatusServiceUnavailable, "cancel_busy", "a cancel request is already running")
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.opt.CancelTimeout)
 	defer cancel()
@@ -124,6 +134,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
+		defer func() { <-s.cancelSlot }()
 		defer func() {
 			if rec := recover(); rec != nil {
 				done <- outcome{err: errors.New("canceler panicked")}
@@ -135,9 +146,11 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case <-ctx.Done():
-		writeError(w, http.StatusServiceUnavailable, "cancel_timeout", "cancel timed out")
+		writeCancelTimeout(w)
 	case out := <-done:
 		switch {
+		case out.err != nil && ctx.Err() != nil:
+			writeCancelTimeout(w)
 		case out.err != nil:
 			writeError(w, http.StatusInternalServerError, "cancel_failed", "cancel failed")
 		case out.res == NoCountdown:
@@ -146,6 +159,10 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, cancelJSON{Result: Cancelled})
 		}
 	}
+}
+
+func writeCancelTimeout(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "cancel_timeout", "cancel timed out")
 }
 
 type errorJSON struct {
