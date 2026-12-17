@@ -155,6 +155,7 @@ sources: [e2e_pins]
 rules:
   - {metric: gpu.pin_current_max, above: 9.0, for: 1s, level: throttle}
   - {metric: gpu.pin_current_max, above: 11.0, for: 1s, level: poweroff}
+  - {metric: gpu.pin_current_max, above: 13.0, for: 200ms, level: poweroff, hard_trip: true}
 levels:
   throttle: {actions: [{type: e2e_action, id: limit}]}
   pause: {actions: [{type: e2e_action, id: freeze}]}
@@ -392,6 +393,37 @@ func TestE2E_Trace(t *testing.T) {
 	}
 	if e.note.Count("STOPPING=1") != 1 {
 		t.Errorf("states = %v, want STOPPING=1", e.note.States())
+	}
+}
+
+// TestE2E_HardTripShortensTheCountdown: a hard trip during a normal 2s
+// countdown makes the executor shorten it to the 1s hard-trip countdown, so
+// the (dry-run) power-off runs before the normal deadline.
+func TestE2E_HardTripShortensTheCountdown(t *testing.T) {
+	e := startE2E(t)
+	e.w.setPins(12)
+	e.advance(1400 * time.Millisecond)
+	st := e.waitLevel("poweroff")
+	if st.Countdown == nil || st.Countdown.Rule != "rules[1]" {
+		t.Fatalf("countdown = %+v, want the normal countdown of rules[1]", st.Countdown)
+	}
+	e.w.setPins(14)
+	e.advance(400 * time.Millisecond) // the hard trip fires and shortens it
+	looptest.WaitFor(5*time.Second, func() bool {
+		return slices.Contains(e.w.eventNames(), "alert/poweroff_start") && e.status().Countdown != nil &&
+			e.status().Countdown.Rule == "rules[2]"
+	})
+	if c := e.status().Countdown; c == nil || c.Rule != "rules[2]" {
+		t.Fatalf("countdown = %+v, want the hard trip's rules[2]", c)
+	}
+	e.advance(800 * time.Millisecond)
+	if e.w.hasOp("apply:off:dry") {
+		t.Fatalf("power-off ran before the shortened deadline: %v", e.w.opList())
+	}
+	e.advance(400 * time.Millisecond) // past the shortened deadline, before the normal one
+	e.waitOp("apply:off:dry")
+	if e.w.hasOp("apply:off") {
+		t.Fatal("power-off ran for real without settings.poweroff.armed")
 	}
 }
 

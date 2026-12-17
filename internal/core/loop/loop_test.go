@@ -707,11 +707,12 @@ func TestLoop_SamplesStampedDuringTheReadEscalate(t *testing.T) {
 
 // TestLoop_ReadLiveAppliesAvailability: the final check sees what a tick
 // would. While the GPU driver is switching, the GPU source's values are
-// left out, and the mode change the live read found is dispatched.
+// left out, and the mode change the live read found is dispatched. The first
+// mode reading only sets the baseline: it emits no ModeChanged.
 func TestLoop_ReadLiveAppliesAvailability(t *testing.T) {
 	h := newHarness(t)
 	mode := looptest.NewSource(availability.DefaultModeSource, h.clock.Now,
-		values(plugin.MetricGPUDriverNVIDIA, 1.0, plugin.MetricGPUDriverVFIOPCI, 1.0))
+		values(plugin.MetricGPUDriverNVIDIA, 1.0, plugin.MetricGPUDriverVFIOPCI, 0.0))
 	gpu := looptest.NewSource("nvml", h.clock.Now, values("gpu.v", 5.0))
 	host := looptest.NewSource("host", h.clock.Now, values("host.v", 3.0))
 	tr, err := availability.New([]string{mode.Name(), gpu.Name(), host.Name()}, availability.Options{})
@@ -723,6 +724,10 @@ func TestLoop_ReadLiveAppliesAvailability(t *testing.T) {
 	h.start(1)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	if r, err := h.l.ReadLive(ctx); err != nil || r["gpu.v"].Value != 5 {
+		t.Fatalf("baseline ReadLive = %v, %v; want gpu.v while on nvidia", r, err)
+	}
+	mode.Set(values(plugin.MetricGPUDriverNVIDIA, 1.0, plugin.MetricGPUDriverVFIOPCI, 1.0))
 	r, err := h.l.ReadLive(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -51,7 +51,7 @@ func (o *Output) Handle(_ context.Context, ev plugin.Event) error {
 	switch {
 	case after != before:
 		o.queuePush(o.statePush(after))
-	case ev.Kind == kindAlert && after:
+	case ev.Kind == plugin.EventAlert && after:
 		o.queuePush(push{status: statusDown, msg: o.downMsg()})
 	}
 	return nil
