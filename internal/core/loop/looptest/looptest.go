@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/abipster/astral-sentinel-daemon/internal/core/executor"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/loop"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
@@ -32,15 +33,20 @@ func WaitFor(within time.Duration, cond func() bool) bool {
 	}
 }
 
-// Clock is a manual loop.Clock: time moves only on Advance. Its tickers
-// drop ticks for a slow receiver, like time.Ticker.
+// Clock is a manual clock for both the loop (loop.Clock) and the executor
+// (executor.Clock), so one time drives the whole daemon: time moves only on
+// Advance. Its tickers drop ticks for a slow receiver, like time.Ticker.
 type Clock struct {
 	mu      sync.Mutex
 	now     time.Time
 	tickers []*ticker
+	timers  []*timer
 }
 
-var _ loop.Clock = (*Clock)(nil)
+var (
+	_ loop.Clock     = (*Clock)(nil)
+	_ executor.Clock = (*Clock)(nil)
+)
 
 // NewClock returns a Clock set to start.
 func NewClock(start time.Time) *Clock { return &Clock{now: start} }
@@ -83,6 +89,53 @@ func (c *Clock) Advance(d time.Duration) {
 			t.next = t.next.Add(t.period)
 		}
 	}
+	slices.SortStableFunc(c.timers, func(a, b *timer) int { return a.at.Compare(b.at) })
+	c.timers = slices.DeleteFunc(c.timers, func(t *timer) bool {
+		if t.at.After(c.now) {
+			return false
+		}
+		t.ch <- c.now // 1 slot, sent once
+		return true
+	})
+}
+
+// NewTimer returns a timer that fires once the clock reaches Now() + d. A d
+// of 0 or less fires at once.
+func (c *Clock) NewTimer(d time.Duration) executor.Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := &timer{c: c, at: c.now.Add(d), ch: make(chan time.Time, 1)}
+	if d <= 0 {
+		t.ch <- c.now
+		return t
+	}
+	c.timers = append(c.timers, t)
+	return t
+}
+
+// Timers returns how many timers wait to fire.
+func (c *Clock) Timers() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.timers)
+}
+
+type timer struct {
+	c  *Clock
+	at time.Time
+	ch chan time.Time
+}
+
+func (t *timer) C() <-chan time.Time { return t.ch }
+
+// Stop removes the timer. It returns false if it had already fired or been
+// stopped.
+func (t *timer) Stop() bool {
+	t.c.mu.Lock()
+	defer t.c.mu.Unlock()
+	n := len(t.c.timers)
+	t.c.timers = slices.DeleteFunc(t.c.timers, func(x *timer) bool { return x == t })
+	return len(t.c.timers) < n
 }
 
 // Tickers returns how many tickers are running.

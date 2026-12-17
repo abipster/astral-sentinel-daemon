@@ -48,6 +48,32 @@ func TestClock_TickersDropForASlowReceiver(t *testing.T) {
 	c.NewTicker(0)
 }
 
+func TestClock_Timers(t *testing.T) {
+	c := looptest.NewClock(t0)
+	late := c.NewTimer(2 * time.Second)
+	early := c.NewTimer(time.Second)
+	stopped := c.NewTimer(time.Second)
+	if !stopped.Stop() || stopped.Stop() || c.Timers() != 2 {
+		t.Fatalf("Stop: timers = %d", c.Timers())
+	}
+	c.Advance(time.Second)
+	if got := <-early.C(); !got.Equal(t0.Add(time.Second)) {
+		t.Errorf("early fired at %v", got)
+	}
+	select {
+	case <-late.C():
+		t.Fatal("late fired early")
+	default:
+	}
+	c.Advance(time.Second)
+	<-late.C()
+	if late.Stop() || c.Timers() != 0 {
+		t.Error("a fired timer is still pending")
+	}
+	now := c.NewTimer(0)
+	<-now.C()
+}
+
 func TestNotifier_Records(t *testing.T) {
 	n := &looptest.Notifier{}
 	if ok, err := n.Notify("READY=1"); !ok || err != nil {
