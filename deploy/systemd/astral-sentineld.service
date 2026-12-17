@@ -1,0 +1,35 @@
+[Unit]
+Description=Astral Sentinel daemon (12V-2x6 connector watchdog)
+After=network-online.target
+Wants=network-online.target
+# systemd never gives up on a monitoring daemon.
+StartLimitIntervalSec=0
+
+[Service]
+# The daemon needs root for sysfs, NVML and power-off.
+User=root
+Group=root
+# Secrets come only from this root-only file. No leading dash: a missing
+# file fails the start loudly.
+EnvironmentFile=/etc/astral-sentinel/env
+# Refuse to start on an invalid config or an empty secret.
+ExecStartPre=/usr/local/bin/astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml
+ExecStart=/usr/local/bin/astral-sentineld run --config /etc/astral-sentinel/astral-sentinel.yaml
+# The daemon sends READY=1 and WATCHDOG=1 (sd_notify).
+Type=notify
+WatchdogSec=30
+Restart=always
+RestartSec=5
+
+# Minimal hardening. Do not add ProtectSystem, ProtectControlGroups,
+# ProtectKernelTunables, PrivateDevices, DevicePolicy, MemoryDenyWriteExecute,
+# SystemCallFilter or CapabilityBoundingSet: they break hwmon, NVML, LXC
+# freeze/thaw or power-off.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+
+[Install]
+WantedBy=multi-user.target
