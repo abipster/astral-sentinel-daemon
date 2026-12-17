@@ -104,7 +104,11 @@ func validateLevels(e *errs, levels Levels) {
 		}
 		last = max(last, rank)
 		for j, a := range l.Actions {
-			validateBlock(e, index(field(p, "actions"), j), a)
+			ap := index(field(p, "actions"), j)
+			validateBlock(e, ap, a)
+			if _, _, err := SplitTimeout(a.Raw); err != nil {
+				e.add(field(ap, TimeoutKey), 0, "%v", err)
+			}
 		}
 	}
 }
