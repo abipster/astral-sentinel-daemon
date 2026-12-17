@@ -36,11 +36,18 @@ type EnvRef struct {
 	Var string
 }
 
-// EnvRefs lists the *_env keys in every output and action block, at any
-// depth, in file order. It reads only the variable names, not their values.
+// EnvRefs lists the *_env keys in every source, output and action block, at
+// any depth, in file order. It reads only the variable names, not their values.
 func EnvRefs(c *Config) []EnvRef {
 	var out []EnvRef
 	var scratch errs // Validate reports a block that cannot be inspected
+	for i, b := range c.Sources {
+		if b.Raw == nil {
+			continue
+		}
+		refs, _ := inspectBlock(&scratch, index("sources", i), b)
+		out = append(out, refs...)
+	}
 	for i, b := range c.Outputs {
 		refs, _ := inspectBlock(&scratch, index("outputs", i), b)
 		out = append(out, refs...)

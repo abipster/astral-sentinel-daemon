@@ -211,7 +211,7 @@ func TestParseValid(t *testing.T) {
 	}
 	want := &Config{
 		Version: 1,
-		Sources: []string{"astral_hwmon", "nvml"},
+		Sources: []RawBlock{{Type: "astral_hwmon"}, {Type: "nvml"}},
 		Rules: []Rule{
 			{Metric: "gpu.pin_current_max", Above: 9.0, For: 2 * time.Second, Level: LevelThrottle},
 			{Metric: "gpu.pin_current_max", Above: 9.5, For: 5 * time.Second, AtLevel: LevelThrottle, Level: LevelLockClocks},
@@ -318,7 +318,7 @@ levels:
 func valid() *Config {
 	return &Config{
 		Version: 1,
-		Sources: []string{"astral_hwmon"},
+		Sources: []RawBlock{{Type: "astral_hwmon"}},
 		Rules: []Rule{
 			{Metric: "gpu.pin_current_max", Above: 9.0, For: 2 * time.Second, Level: LevelThrottle},
 		},
@@ -347,8 +347,8 @@ func TestValidate(t *testing.T) {
 	}{
 		{"version", func(c *Config) { c.Version = 2 }, "version"},
 		{"no sources", func(c *Config) { c.Sources = nil }, "sources"},
-		{"empty source", func(c *Config) { c.Sources = []string{""} }, "sources[0]"},
-		{"duplicate source", func(c *Config) { c.Sources = []string{"nvml", "nvml"} }, "sources[1]"},
+		{"empty source", func(c *Config) { c.Sources = []RawBlock{{}} }, "sources[0]"},
+		{"duplicate source", func(c *Config) { c.Sources = []RawBlock{{Type: "nvml"}, {Type: "nvml"}} }, "sources[1]"},
 		{"no rules", func(c *Config) { c.Rules = nil }, "rules"},
 		{"rule without metric", func(c *Config) { c.Rules[0].Metric = "" }, "rules[0].metric"},
 		{"rule threshold infinite", func(c *Config) { c.Rules[0].Above = inf }, "rules[0].above"},

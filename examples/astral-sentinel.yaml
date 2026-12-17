@@ -13,7 +13,25 @@
 
 version: 1
 
-sources: [astral_hwmon, nvml, hwmon, pcidriver]
+# A source is a bare name, or a mapping with `type` and the source's options.
+# `hwmon` and `pcidriver` need options that depend on your host: the check
+# command accepts the placeholders below, but `run` stops with an error until
+# you set the real values.
+sources:
+  - astral_hwmon
+  - nvml
+  # Reads the PSU through its hwmon driver. `name` is the content of
+  # /sys/class/hwmon/hwmon*/name for your PSU; `file` is an attribute file in
+  # that directory (ls it to see which exist). Values are scaled to SI units.
+  - type: hwmon
+    name: corsairpsu
+    attributes:
+      - {file: curr2_input, metric: psu.rail12v.current}
+      - {file: power2_input, metric: psu.rail12v.power}
+      - {file: temp1_input, metric: psu.temperature}
+  # Reports which driver is bound to your GPU.
+  - type: pcidriver
+    device: ""  # required: your GPU's PCI address, see lspci -D
 
 # A rule enters `level` when `metric` stays above `above` for `for`.
 # `at_level` limits a rule to when the daemon is already at that level.
@@ -71,7 +89,9 @@ levels:
 outputs:
   - {type: prometheus, listen: "127.0.0.1:9101"}
   - {type: uptime_kuma, push_url_env: KUMA_PUSH_URL, interval: 30s}
-  - {type: telegram, token_env: TG_TOKEN, chat_env: TG_CHAT, min_level: throttle}
+  # The telegram output returns with AST-21: until it is registered, an
+  # unknown output type is a config error.
+  # - {type: telegram, token_env: TG_TOKEN, chat_env: TG_CHAT, min_level: throttle}
 
 # Workloads for the pause action, each {type: lxc or vm, id: <number>}.
 # Empty in the preset: list your own.

@@ -12,9 +12,9 @@ import (
 
 type fakeOutput struct{ name string }
 
-func (f *fakeOutput) Name() string                                { return f.name }
+func (f *fakeOutput) Name() string                               { return f.name }
 func (f *fakeOutput) Handle(context.Context, plugin.Event) error { return nil }
-func (f *fakeOutput) Close() error                                { return nil }
+func (f *fakeOutput) Close() error                               { return nil }
 
 // fakeAction keeps one value, to show the dry-run and restore contract.
 type fakeAction struct{ value string }

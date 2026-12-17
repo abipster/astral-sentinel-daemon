@@ -318,7 +318,19 @@ func (ls *Levels) decodeNode(d *decoder, n *yaml.Node, path string) {
 	*ls = out
 }
 
+// sourcesPath is the path of the sources list: its entries may also be a
+// bare name.
+const sourcesPath = "sources"
+
 func (b *RawBlock) decodeNode(d *decoder, n *yaml.Node, path string) {
+	if parent(path) == sourcesPath && n.Kind == yaml.ScalarNode {
+		decodeBareSource(d, b, n, path)
+		return
+	}
+	if parent(path) == sourcesPath && n.Kind != yaml.MappingNode {
+		d.fail(path, n.Line, "must be a source name or a mapping with a type key, got %s", describeKind(n))
+		return
+	}
 	if n.Kind != yaml.MappingNode {
 		d.fail(path, n.Line, "must be a mapping of keys to values, got %s", describeKind(n))
 		return
@@ -347,6 +359,15 @@ func (b *RawBlock) decodeNode(d *decoder, n *yaml.Node, path string) {
 		return
 	}
 	*b = RawBlock{Type: typ.Value, Raw: raw}
+}
+
+// decodeBareSource decodes a source written as a name, such as "- hwmon".
+func decodeBareSource(d *decoder, b *RawBlock, n *yaml.Node, path string) {
+	if !isScalar(n, "!!str") || n.Value == "" {
+		d.fail(path, n.Line, "must be a source name or a mapping with a type key, got %s", describeKind(n))
+		return
+	}
+	*b = RawBlock{Type: n.Value}
 }
 
 // topLevelType returns the value of the type key of a mapping, or nil.
