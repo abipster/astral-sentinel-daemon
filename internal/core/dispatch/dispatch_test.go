@@ -248,22 +248,30 @@ func TestDedup_DifferentLevelOrSourceIsNotADuplicate(t *testing.T) {
 	}
 }
 
-func TestDedup_FlappingLevelIsSuppressed(t *testing.T) {
+func TestDedup_EscalationIsNeverSuppressed(t *testing.T) {
 	s := newSink(plain(1)...)
 	d := newDisp(t, s, 5*time.Minute)
+	down := policy.LevelChanged{At: t0, From: config.LevelThrottle, To: config.LevelWarn, Direction: policy.Recover}
 	d.Dispatch(t0, escalate(t0, config.LevelWarn))
 	d.Dispatch(t0.Add(time.Second), policy.Recovered{At: t0})
 	r := d.Dispatch(t0.Add(2*time.Second), escalate(t0, config.LevelWarn))
-	if r.Suppressed != 1 || r.Queued != 0 {
+	if r.Suppressed != 0 || r.Queued != 1 {
 		t.Errorf("second warn: %+v", r)
 	}
-	d.Dispatch(t0.Add(3*time.Second), policy.Recovered{At: t0})
-	var kinds []plugin.EventKind
-	for _, ev := range s.to(0) {
-		kinds = append(kinds, ev.Kind)
+	// throttle, back down to warn, throttle again inside the cooldown.
+	d.Dispatch(t0.Add(3*time.Second), escalate(t0, config.LevelThrottle))
+	d.Dispatch(t0.Add(4*time.Second), down)
+	r = d.Dispatch(t0.Add(5*time.Second), escalate(t0, config.LevelThrottle))
+	if r.Suppressed != 0 || r.Queued != 1 {
+		t.Errorf("second throttle: %+v", r)
 	}
-	if fmt.Sprint(kinds) != "[level_change recovery recovery]" {
-		t.Errorf("sent %v", kinds)
+	// the same escalation twice in a row is not hidden either.
+	r = d.Dispatch(t0.Add(6*time.Second), escalate(t0, config.LevelThrottle))
+	if r.Suppressed != 0 || r.Queued != 1 {
+		t.Errorf("repeated throttle: %+v", r)
+	}
+	if d.Stats().Suppressed != 0 {
+		t.Error("an escalation was suppressed")
 	}
 }
 

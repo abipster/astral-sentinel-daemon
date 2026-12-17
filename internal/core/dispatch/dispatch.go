@@ -206,7 +206,9 @@ func (d *Dispatcher) admit(now time.Time, m mapped) bool {
 		d.forget(m.forgets)
 		return true
 	}
-	if neverSuppressed[m.name()] {
+	// An escalation is never suppressed: the executor acts on it (Rule 3),
+	// and stateful outputs follow the level from these events.
+	if m.ev.Kind == plugin.EventLevelChange || neverSuppressed[m.name()] {
 		return true
 	}
 	k := dedupKey{name: m.name(), subject: m.subject, level: m.ev.Level}
