@@ -68,6 +68,14 @@ type entry struct {
 	closer          func() error
 	counters
 
+	// calls tracks the Handle, Apply or Revert call that is running; health
+	// tracks the Health call. A call the host gave up on is still tracked
+	// until it returns.
+	calls, health inflight
+	// workerDone is closed when an output's worker has returned. It is nil
+	// for a plugin without a worker, and for an output that was not started.
+	workerDone chan struct{}
+
 	mu      sync.Mutex
 	state   State
 	lastErr string
@@ -130,13 +138,53 @@ func (e *entry) close(timeout time.Duration) error {
 	return err
 }
 
+// quiet waits until no call is running in the plugin and its worker has
+// returned, or until ctx is done. A plugin that is not quiet must not be
+// closed: Close would run while a call is still inside it.
+func (e *entry) quiet(ctx context.Context) bool {
+	chans := []<-chan struct{}{e.calls.idle(), e.health.idle()}
+	if e.workerDone != nil {
+		chans = append(chans, e.workerDone)
+	}
+	for _, c := range chans {
+		select {
+		case <-c:
+			continue
+		default:
+		}
+		select {
+		case <-c:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+// skipClose records that the plugin was left open because a call is still
+// running in it.
+func (e *entry) skipClose() error {
+	err := errors.New("not closed: a call is still running in it")
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.setState(StateStopped, err)
+	return err
+}
+
 func (e *entry) status(timeout time.Duration) PluginStatus {
 	e.mu.Lock()
 	state, last, closed := e.state, e.lastErr, e.closed
 	e.mu.Unlock()
 	if h, ok := e.impl.(plugin.HealthChecker); ok && state == StateRunning && !closed {
-		if err := boundedErr(timeout, func(context.Context) error { return h.Health() }); err != nil {
+		// One Health call at a time: a hung one is not asked again.
+		var err error
+		if end := e.health.begin(); end == nil {
+			err = errors.New("the last health check has not returned")
+		} else if err = boundedErr(timeout, func(context.Context) error { defer end(); return h.Health() }); err != nil {
 			e.count(err)
+		}
+		if err != nil {
 			state, last = StateUnhealthy, errText(err)
 		}
 	}
@@ -157,71 +205,152 @@ type outputEntry struct {
 	*entry
 	out   plugin.Output
 	queue chan plugin.Event
-	// stuck is set while a call that timed out has not returned yet.
-	stuck atomic.Bool
 }
 
 // run delivers queued events one at a time until the queue is closed and
-// empty, or abort is closed.
-func (o *outputEntry) run(timeout time.Duration, abort <-chan struct{}) {
+// empty, or abort is done. A Handle call gets abort's cancelation too.
+func (o *outputEntry) run(abort context.Context, timeout time.Duration) {
+	defer close(o.workerDone)
 	for ev := range o.queue {
-		select {
-		case <-abort:
+		if abort.Err() != nil {
 			o.dropped.Add(1)
 			continue
-		default:
 		}
-		o.deliver(timeout, ev)
+		o.deliver(abort, timeout, ev)
 	}
 }
 
 // deliver makes one bounded Handle call. An output that is failed, or whose
 // earlier call is still stuck, does not get the event: calling it again
 // would pile up goroutines.
-func (o *outputEntry) deliver(timeout time.Duration, ev plugin.Event) {
+func (o *outputEntry) deliver(abort context.Context, timeout time.Duration, ev plugin.Event) {
 	o.mu.Lock()
 	failed := o.state == StateFailed
 	o.mu.Unlock()
-	if failed || o.stuck.Load() {
+	if failed {
 		o.dropped.Add(1)
 		return
 	}
-	finished := make(chan struct{})
-	err := boundedErr(timeout, func(ctx context.Context) error {
-		defer close(finished)
-		return o.out.Handle(ctx, ev)
-	})
-	if errors.Is(err, ErrTimeout) {
-		o.stuck.Store(true)
-		go func() { <-finished; o.stuck.Store(false) }()
+	end := o.calls.begin()
+	if end == nil { // an earlier call timed out and is still running
+		o.dropped.Add(1)
+		return
 	}
+	_, err := boundedIn(abort, timeout, func(ctx context.Context) (struct{}, error) {
+		defer end()
+		return struct{}{}, o.out.Handle(ctx, ev)
+	})
 	o.recordErr(err)
 }
 
-// ActionHandle is a built action. Each call runs under the host's timeout and
-// panic recovery. The host never calls Apply itself: the executor does.
+// ActionHandle is a built action. Each call runs under the action's timeout
+// and panic recovery, and one call runs at a time. The host never calls Apply
+// itself: the executor does.
+//
+// When Apply times out the action may still be running, and it may still
+// change the host. The executor must not call Revert(nil) then: it waits
+// until Busy is false, takes the late result with LateSaved and reverts with
+// that (Rule 5).
 type ActionHandle struct {
 	*entry
 	act     plugin.Action
 	timeout time.Duration
+
+	lateMu sync.Mutex
+	late   []plugin.State
 }
 
 // Name returns the action's registered name.
 func (a *ActionHandle) Name() string { return a.act.Name() }
 
+// Timeout is how long one call to the action may take: the `timeout` of its
+// config block, or the host's timeout.
+func (a *ActionHandle) Timeout() time.Duration { return a.timeout }
+
+// Busy reports whether a call to the action is still running, which is only
+// so after a call timed out. Apply and Revert return ErrBusy meanwhile.
+func (a *ActionHandle) Busy() bool {
+	select {
+	case <-a.calls.idle():
+		return false
+	default:
+		return true
+	}
+}
+
+// LateSaved returns the Saved values of Apply calls that timed out and
+// returned afterwards, oldest first, and forgets them. It is empty when there
+// are none. To undo them, revert the newest first, so that the oldest, which
+// holds the original values, is restored last. Call it once Busy is false.
+func (a *ActionHandle) LateSaved() []plugin.State {
+	a.lateMu.Lock()
+	defer a.lateMu.Unlock()
+	out := a.late
+	a.late = nil
+	return out
+}
+
+func (a *ActionHandle) addLate(s plugin.State) {
+	if len(s) == 0 {
+		return
+	}
+	a.lateMu.Lock()
+	a.late = append(a.late, s)
+	a.lateMu.Unlock()
+}
+
+// applyCall passes the result of one Apply to the caller, or to LateSaved
+// when the caller has given up on it.
+type applyCall struct {
+	mu        sync.Mutex
+	done      bool
+	abandoned bool
+	saved     plugin.State
+}
+
 // Apply calls the action's Apply. It returns ErrTimeout or ErrPanic when the
-// call does not return in time or panics.
+// call does not return in time or panics, and ErrBusy, without calling the
+// action, while an earlier call is still running. After ErrTimeout, see
+// LateSaved.
 func (a *ActionHandle) Apply(ctx context.Context, req plugin.Request) (plugin.Result, error) {
+	end := a.calls.begin()
+	if end == nil {
+		return plugin.Result{}, ErrBusy
+	}
+	call := &applyCall{}
 	res, err := bounded(a.timeout, func(c context.Context) (plugin.Result, error) {
-		return a.act.Apply(joinCtx(ctx, c), req)
+		defer end()
+		r, err := a.act.Apply(joinCtx(ctx, c), req)
+		call.mu.Lock()
+		call.done, call.saved = true, r.Saved
+		if call.abandoned {
+			a.addLate(r.Saved)
+		}
+		call.mu.Unlock()
+		return r, err
 	})
+	if errors.Is(err, ErrTimeout) {
+		call.mu.Lock()
+		if call.done {
+			a.addLate(call.saved)
+		} else {
+			call.abandoned = true
+		}
+		call.mu.Unlock()
+	}
 	a.recordErr(err)
 	return res, err
 }
 
-// Revert calls the action's Revert, bounded like Apply.
+// Revert calls the action's Revert, bounded like Apply, and returns ErrBusy
+// like Apply.
 func (a *ActionHandle) Revert(ctx context.Context, saved plugin.State) error {
+	end := a.calls.begin()
+	if end == nil {
+		return ErrBusy
+	}
 	err := boundedErr(a.timeout, func(c context.Context) error {
+		defer end()
 		return a.act.Revert(joinCtx(ctx, c), saved)
 	})
 	a.recordErr(err)
