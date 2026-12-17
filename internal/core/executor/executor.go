@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/internal/core/config"
+	"github.com/abipster/astral-sentinel-daemon/internal/core/host"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
@@ -43,8 +45,9 @@ type Executor struct {
 	reason   string // why desired was set, for Request.Reason
 	applied  int    // rank of the highest level fully applied
 	stack    []appliedEntry
-	cd       *countdown // nil when idle
-	issued   bool       // a power-off action succeeded for real
+	pending  []appliedEntry // reverts that found their action busy
+	cd       *countdown     // nil when idle
+	issued   bool           // a power-off action succeeded for real
 	counters Counters
 
 	shutdownOnce sync.Once
@@ -189,7 +192,7 @@ func (e *Executor) Status() Status {
 		DryRun:         e.opt.DryRun,
 		Counters:       e.counters,
 	}
-	for _, a := range e.stack {
+	for _, a := range slices.Concat(e.stack, e.pending) {
 		s.Applied = append(s.Applied, AppliedAction{
 			Level: levelName(a.rank), Action: a.action.Name(), Uncertain: a.uncertain,
 		})
@@ -241,9 +244,9 @@ func (e *Executor) shutdown(ctx context.Context) error {
 
 	e.mu.Lock()
 	issued := e.issued
-	stack := e.stack
+	stack := slices.Concat(e.stack, e.pending)
 	if !issued {
-		e.stack, e.applied = nil, 0
+		e.stack, e.pending, e.applied = nil, nil, 0
 	}
 	e.mu.Unlock()
 	switch {
@@ -262,14 +265,21 @@ func (e *Executor) revertAll(ctx context.Context, stack []appliedEntry) error {
 	var errs []error
 	for i := len(stack) - 1; i >= 0; i-- {
 		ent := stack[i]
-		err := boundedRevert(ctx, ent.action, ent.revertState())
-		e.countRevert(err)
-		e.emit(report{
-			phase: PhaseShutdownRevert, outcome: outcomeOf(err), action: ent.action.Name(),
-			level: ent.rank, err: err,
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("revert %s at %s: %w", ent.action.Name(), levelName(ent.rank), err))
+		rest := &ent
+		for rest != nil {
+			rest = e.revertEntry(ctx, *rest, boundedRevert, func(err error) {
+				e.emit(report{
+					phase: PhaseShutdownRevert, outcome: outcomeOf(err), action: ent.action.Name(),
+					level: ent.rank, err: err,
+				})
+				if err != nil {
+					errs = append(errs, fmt.Errorf("revert %s at %s: %w", ent.action.Name(), levelName(ent.rank), err))
+				}
+			})
+			if rest != nil && !waitIdle(ctx, rest.action) {
+				errs = append(errs, fmt.Errorf("revert %s at %s: %w", ent.action.Name(), levelName(ent.rank), host.ErrBusy))
+				break
+			}
 		}
 	}
 	return errors.Join(errs...)

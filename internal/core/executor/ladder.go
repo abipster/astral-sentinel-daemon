@@ -2,8 +2,11 @@ package executor
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/internal/core/config"
+	"github.com/abipster/astral-sentinel-daemon/internal/core/host"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
@@ -12,11 +15,17 @@ type appliedEntry struct {
 	rank      int
 	action    Action
 	saved     plugin.State
-	uncertain bool // timed out or panicked: revert with nil
+	uncertain bool // timed out or panicked: see revertEntry
+
+	// lateTaken is set once the late Saved values of a timed-out Apply were
+	// taken from the action (LateAction). late holds those not yet reverted,
+	// oldest first.
+	lateTaken bool
+	late      []plugin.State
 }
 
-// revertState is what Revert gets: the saved values, or nil for an
-// uncertain entry.
+// revertState is what Revert gets when no late values exist: the saved
+// values, or nil for an uncertain entry.
 func (a appliedEntry) revertState() plugin.State {
 	if a.uncertain {
 		return nil
@@ -69,6 +78,7 @@ func (e *Executor) sweep(ctx context.Context) {
 // re-reading the desired level after every step. The power-off level has no
 // ladder step: the countdown runs its actions, so reconcile stops at pause.
 func (e *Executor) reconcile(ctx context.Context) {
+	e.retryPending(ctx)
 	for {
 		e.mu.Lock()
 		if e.closed {
@@ -165,9 +175,102 @@ func (e *Executor) revertLevel(ctx context.Context, rank int) {
 		e.stack = e.stack[:n-1]
 		e.mu.Unlock()
 
-		err := callRevert(ctx, ent.action, ent.revertState())
-		e.countRevert(err)
-		e.emit(report{phase: PhaseRevert, outcome: outcomeOf(err), action: ent.action.Name(), level: rank, err: err})
+		if rest := e.revertEntry(ctx, ent, callRevert, func(err error) {
+			e.emit(report{phase: PhaseRevert, outcome: outcomeOf(err), action: ent.action.Name(), level: rank, err: err})
+		}); rest != nil {
+			e.park(*rest)
+		}
+	}
+}
+
+// revertCall makes one Revert call: callRevert, or boundedRevert at shutdown.
+type revertCall func(ctx context.Context, a Action, saved plugin.State) error
+
+// waitIdle waits until a LateAction is no longer busy, or ctx is done. It
+// returns false at once for an action that cannot say.
+func waitIdle(ctx context.Context, a Action) bool {
+	la, ok := a.(LateAction)
+	for ok && la.Busy() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(busyPoll):
+		}
+	}
+	return ok
+}
+
+// busyPoll is how often Shutdown looks at a busy action again.
+const busyPoll = 5 * time.Millisecond
+
+// revertEntry makes the Revert calls for ent and calls done with the result
+// of each. It returns the rest of the entry when the action is busy, so the
+// caller can try again later; it never waits.
+//
+// An entry whose Apply timed out may have changed the host later, so the
+// executor must not revert it with nil while the late call can still land
+// (Rule 5). With a LateAction it waits for Busy to clear (by parking the
+// entry, see park), takes LateSaved and reverts with each late value, newest
+// first, so the oldest, which holds the original values, is restored last.
+// If the late call saved nothing, it reverts with nil.
+func (e *Executor) revertEntry(ctx context.Context, ent appliedEntry, call revertCall, done func(error)) *appliedEntry {
+	if la, ok := ent.action.(LateAction); ok && ent.uncertain && !ent.lateTaken {
+		if la.Busy() {
+			return &ent
+		}
+		ent.late, ent.lateTaken = la.LateSaved(), true
+	}
+	if len(ent.late) > 0 {
+		for len(ent.late) > 0 {
+			last := len(ent.late) - 1
+			err := call(ctx, ent.action, ent.late[last])
+			if errors.Is(err, host.ErrBusy) {
+				return &ent
+			}
+			ent.late = ent.late[:last]
+			e.countRevert(err)
+			done(err)
+		}
+		return nil
+	}
+	err := call(ctx, ent.action, ent.revertState())
+	if errors.Is(err, host.ErrBusy) {
+		return &ent
+	}
+	e.countRevert(err)
+	done(err)
+	return nil
+}
+
+// park keeps an entry whose action was busy at its revert. It stays in the
+// Status, with its saved values, and is retried at the next ladder wake and at
+// Shutdown. The ladder worker does not wait for it, so later levels still
+// move (Rule 1 holds anyway: the sampling loop never calls the executor).
+func (e *Executor) park(ent appliedEntry) {
+	e.mu.Lock()
+	e.pending = append(e.pending, ent)
+	e.mu.Unlock()
+	e.log.Warn("executor: the action is busy, its revert waits", "action", ent.action.Name())
+}
+
+// retryPending tries again the reverts that found their action busy, last
+// parked first.
+func (e *Executor) retryPending(ctx context.Context) {
+	e.mu.Lock()
+	list := e.pending
+	e.pending = nil
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
+	for i := len(list) - 1; i >= 0; i-- {
+		ent := list[i]
+		if rest := e.revertEntry(ctx, ent, callRevert, func(err error) {
+			e.emit(report{phase: PhaseRevert, outcome: outcomeOf(err), action: ent.action.Name(), level: ent.rank, err: err})
+		}); rest != nil {
+			e.park(*rest)
+		}
 	}
 }
 

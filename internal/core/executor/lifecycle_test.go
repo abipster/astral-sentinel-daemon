@@ -381,7 +381,7 @@ func TestFromHost_ReturnsTheHostsActionsInOrder(t *testing.T) {
 func TestPurity_ImportsNoOSPackage(t *testing.T) {
 	allowed := map[string]bool{
 		"context": true, "errors": true, "fmt": true, "log/slog": true, "strconv": true,
-		"sync": true, "time": true,
+		"slices": true, "sync": true, "time": true,
 		"github.com/abipster/astral-sentinel-daemon/internal/core/config": true,
 		"github.com/abipster/astral-sentinel-daemon/internal/core/host":   true,
 		"github.com/abipster/astral-sentinel-daemon/internal/core/policy": true,
