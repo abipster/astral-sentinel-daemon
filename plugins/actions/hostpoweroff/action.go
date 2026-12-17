@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
@@ -17,10 +18,16 @@ import (
 // Name is the registered name of the action.
 const Name = "host_poweroff"
 
-// The commands are fixed: no config value reaches them.
+// The commands are fixed: no config value reaches them. They are absolute
+// paths, so the unit's PATH does not matter.
 const (
-	syncCmd      = "sync"
-	systemctlCmd = "systemctl"
+	defaultSyncPath      = "/usr/bin/sync"
+	defaultSystemctlPath = "/usr/bin/systemctl"
+
+	// poweroffTimeout bounds the power-off step. It does not depend on the
+	// caller's context: systemctl --no-block only queues the job, and it must
+	// still run when the caller's time is nearly spent.
+	poweroffTimeout = 2 * time.Second
 )
 
 var poweroffArgs = []string{"--no-block", "poweroff"}
@@ -34,6 +41,9 @@ type Runner interface {
 type Action struct {
 	opts Options
 	run  Runner
+
+	// The command paths; tests in this package replace them.
+	syncPath, systemctlPath string
 }
 
 var _ plugin.Action = (*Action)(nil)
@@ -43,15 +53,22 @@ func New(opts Options, run Runner) *Action {
 	if run == nil {
 		run = defaultRunner()
 	}
-	return &Action{opts: opts.withDefaults(), run: run}
+	return &Action{
+		opts:          opts.withDefaults(),
+		run:           run,
+		syncPath:      defaultSyncPath,
+		systemctlPath: defaultSystemctlPath,
+	}
 }
 
 // Name returns the registered name.
 func (a *Action) Name() string { return Name }
 
 // Apply runs sync and then systemctl --no-block poweroff. With req.DryRun it
-// runs nothing. A failing or timed-out sync does not stop the power-off,
-// because systemctl poweroff syncs by itself and the aim is to stop the load.
+// runs nothing. Sync is best effort: whether it works, fails or times out,
+// the power-off is always tried, because systemctl poweroff syncs by itself
+// and the aim is to stop the load. The power-off gets its own timeout and is
+// not cut short when ctx ends during sync.
 func (a *Action) Apply(ctx context.Context, req plugin.Request) (plugin.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return plugin.Result{}, err
@@ -66,7 +83,9 @@ func (a *Action) Apply(ctx context.Context, req plugin.Request) (plugin.Result, 
 		summary = fmt.Sprintf("sync failed: %v, poweroff queued", syncErr)
 	}
 
-	if err := a.run.Run(ctx, systemctlCmd, poweroffArgs...); err != nil {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poweroffTimeout)
+	defer cancel()
+	if err := a.run.Run(pctx, a.systemctlPath, poweroffArgs...); err != nil {
 		if syncErr != nil {
 			err = errors.Join(fmt.Errorf("sync: %w", syncErr), err)
 		}
@@ -84,7 +103,7 @@ func (a *Action) Apply(ctx context.Context, req plugin.Request) (plugin.Result, 
 func (a *Action) sync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, a.opts.SyncTimeout)
 	defer cancel()
-	return a.run.Run(ctx, syncCmd)
+	return a.run.Run(ctx, a.syncPath)
 }
 
 // Revert does nothing: there is nothing to restore after a power-off.

@@ -13,16 +13,18 @@ import (
 
 // fakeRunner records calls and never runs anything.
 type fakeRunner struct {
-	calls      []string
-	syncErr    error
-	powerErr   error
-	blockSync  bool
-	syncWasCut time.Duration
+	calls         []string
+	syncErr       error
+	powerErr      error
+	blockSync     bool
+	syncWasCut    time.Duration
+	powerErrCtx   error // ctx error seen by the power-off call
+	powerDeadline time.Duration
 }
 
 func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) error {
 	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
-	if name == "sync" {
+	if name == syncPath {
 		if f.blockSync {
 			start := time.Now()
 			<-ctx.Done()
@@ -31,10 +33,17 @@ func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) error
 		}
 		return f.syncErr
 	}
+	f.powerErrCtx = ctx.Err()
+	if d, ok := ctx.Deadline(); ok {
+		f.powerDeadline = time.Until(d)
+	}
 	return f.powerErr
 }
 
-const poweroff = "systemctl --no-block poweroff"
+const (
+	syncPath = "/usr/bin/sync"
+	poweroff = "/usr/bin/systemctl --no-block poweroff"
+)
 
 func apply(t *testing.T, f *fakeRunner, opts hostpoweroff.Options, dry bool) (plugin.Result, error) {
 	t.Helper()
@@ -57,7 +66,7 @@ func TestApply_DryRunNeverExecutes(t *testing.T) {
 func TestApply_ArmedRunsSyncThenPoweroff(t *testing.T) {
 	f := &fakeRunner{}
 	res, err := apply(t, f, hostpoweroff.Options{}, false)
-	if err != nil || !equal(f.calls, []string{"sync", poweroff}) || res.Saved != nil {
+	if err != nil || !equal(f.calls, []string{syncPath, poweroff}) || res.Saved != nil {
 		t.Fatalf("calls=%v err=%v", f.calls, err)
 	}
 	if res.Summary != "sync ok, poweroff queued" {
@@ -68,7 +77,7 @@ func TestApply_ArmedRunsSyncThenPoweroff(t *testing.T) {
 func TestApply_FailingSyncStillPowersOff(t *testing.T) {
 	f := &fakeRunner{syncErr: errors.New("io error")}
 	res, err := apply(t, f, hostpoweroff.Options{}, false)
-	if err != nil || !equal(f.calls, []string{"sync", poweroff}) {
+	if err != nil || !equal(f.calls, []string{syncPath, poweroff}) {
 		t.Fatalf("calls=%v err=%v", f.calls, err)
 	}
 	if !strings.Contains(res.Summary, "sync failed: io error") {
@@ -79,7 +88,7 @@ func TestApply_FailingSyncStillPowersOff(t *testing.T) {
 func TestApply_SyncTimesOut(t *testing.T) {
 	f := &fakeRunner{blockSync: true}
 	res, err := apply(t, f, hostpoweroff.Options{SyncTimeout: 50 * time.Millisecond}, false)
-	if err != nil || !equal(f.calls, []string{"sync", poweroff}) {
+	if err != nil || !equal(f.calls, []string{syncPath, poweroff}) {
 		t.Fatalf("calls=%v err=%v", f.calls, err)
 	}
 	if f.syncWasCut < 40*time.Millisecond || f.syncWasCut > 2*time.Second {
@@ -97,7 +106,7 @@ func TestApply_PoweroffFailureIsAnError(t *testing.T) {
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "host_poweroff: poweroff:") {
 		t.Fatalf("err = %v", err)
 	}
-	if f.calls[0] != "sync" || res.Summary == "" {
+	if f.calls[0] != syncPath || res.Summary == "" {
 		t.Errorf("calls=%v summary=%q", f.calls, res.Summary)
 	}
 }
@@ -144,8 +153,30 @@ func TestRevertAndClose_AreNoOps(t *testing.T) {
 func TestApply_CommandsAreFixed(t *testing.T) {
 	for _, o := range []hostpoweroff.Options{{}, {SyncTimeout: time.Second}} {
 		f := &fakeRunner{}
-		if _, err := apply(t, f, o, false); err != nil || !equal(f.calls, []string{"sync", poweroff}) {
+		if _, err := apply(t, f, o, false); err != nil || !equal(f.calls, []string{syncPath, poweroff}) {
 			t.Errorf("opts %+v: calls=%v err=%v", o, f.calls, err)
 		}
+	}
+}
+
+// The host cancels the context at its own bound while sync hangs. The
+// power-off must still run, with a live context of its own.
+func TestApply_PoweroffRunsAfterParentContextEnds(t *testing.T) {
+	f := &fakeRunner{blockSync: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	a := hostpoweroff.New(hostpoweroff.Options{SyncTimeout: 3 * time.Second}, f)
+	res, err := a.Apply(ctx, plugin.Request{})
+	if err != nil || !equal(f.calls, []string{syncPath, poweroff}) {
+		t.Fatalf("calls=%v err=%v", f.calls, err)
+	}
+	if f.powerErrCtx != nil {
+		t.Errorf("power-off context was already done: %v", f.powerErrCtx)
+	}
+	if f.powerDeadline <= 0 || f.powerDeadline > 3*time.Second {
+		t.Errorf("power-off deadline in %v, want a short own timeout", f.powerDeadline)
+	}
+	if !strings.Contains(res.Summary, "poweroff queued") {
+		t.Errorf("summary = %q", res.Summary)
 	}
 }
