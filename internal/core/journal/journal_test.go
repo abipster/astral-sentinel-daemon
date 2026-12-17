@@ -480,6 +480,57 @@ func TestRecordAfterCloseIsDropped(t *testing.T) {
 	}
 }
 
+// TestRecordRacingCloseIsWrittenOrCounted runs Record from several goroutines
+// while Close runs. Every Record must end up either written or counted in the
+// dropped counter: the lines written, plus the drops reported in journal_dropped
+// lines, plus the drops still held, equal the number of Records.
+func TestRecordRacingCloseIsWrittenOrCounted(t *testing.T) {
+	const writers, perWriter = 8, 500
+	for round := 0; round < 20; round++ {
+		var out lockedBuffer
+		j := New(presetConfig(t), &out)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for w := 0; w < writers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for i := 0; i < perWriter; i++ {
+					j.Record(policy.LatchCleared{At: time.Unix(1000, 0)})
+				}
+			}()
+		}
+		close(start)
+		closeJournal(t, j)
+		wg.Wait()
+
+		written, reported := 0, 0
+		var lines []string
+		if s := out.String(); s != "" {
+			lines = outputLines(s)
+		}
+		for _, line := range lines {
+			_, fields := parseLine(t, line)
+			if fields["msg"] != "journal_dropped" {
+				written++
+				continue
+			}
+			n, err := strconv.Atoi(fields["count"])
+			if err != nil {
+				t.Fatalf("bad journal_dropped count in %q: %v", line, err)
+			}
+			reported += n
+		}
+		held := int(j.dropped.Load())
+		if got, want := written+reported+held, writers*perWriter; got != want {
+			t.Fatalf("round %d: written %d + reported drops %d + held drops %d = %d, want %d",
+				round, written, reported, held, got, want)
+		}
+	}
+}
+
 func TestRecordIgnoresEventsWithoutLine(t *testing.T) {
 	var out lockedBuffer
 	j := New(presetConfig(t), &out)
