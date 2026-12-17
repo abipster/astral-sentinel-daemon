@@ -8,11 +8,10 @@ import (
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
-// The event kinds and names this output reads. The dispatcher (AST-13) sets
-// the kind to "alert" or "recovery" and the name to Fields["name"].
+// The event names this output reads. The dispatcher (AST-13) sets the kind
+// to plugin.EventAlert or plugin.EventRecovery and the name to
+// Fields["name"].
 const (
-	kindAlert plugin.EventKind = "alert"
-
 	evLevelChanged   = "level_changed"
 	evRecovered      = "recovered"
 	evLatched        = "latched"
@@ -43,7 +42,7 @@ func (o *Output) Handle(_ context.Context, ev plugin.Event) error {
 	}
 	before := o.down()
 	o.apply(ev)
-	if ev.Kind == kindAlert {
+	if ev.Kind == plugin.EventAlert {
 		o.lastAlert = alertText(ev)
 		o.queuePush(push{status: statusDown, msg: o.downMsg()})
 		return nil
