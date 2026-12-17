@@ -38,7 +38,9 @@ type Journal struct {
 	// writeErrs counts failed writes to the output. A failed write is not
 	// retried.
 	writeErrs atomic.Int64
-	closed    atomic.Bool
+	// mu guards closed, and orders the send in enqueue against Close.
+	mu        sync.RWMutex
+	closed    bool
 	closeOnce sync.Once
 	done      chan struct{}
 	exited    chan struct{}
@@ -86,10 +88,13 @@ func (j *Journal) ActionFailed(f ActionFailed) {
 }
 
 // Close stops the journal and waits until the queued lines are written or ctx
-// is done. After Close, Record and ActionFailed drop their lines.
+// is done. After Close, Record and ActionFailed drop their lines and count
+// them in the dropped counter.
 func (j *Journal) Close(ctx context.Context) error {
 	j.closeOnce.Do(func() {
-		j.closed.Store(true)
+		j.mu.Lock()
+		j.closed = true
+		j.mu.Unlock()
 		close(j.done)
 	})
 	select {
@@ -100,10 +105,15 @@ func (j *Journal) Close(ctx context.Context) error {
 	}
 }
 
-// enqueue hands a line to the writer without blocking. A full queue drops the
-// line and counts it.
+// enqueue hands a line to the writer without blocking. A full queue, or a
+// journal already closed, drops the line and counts it. The read lock makes the
+// closed check and the send one step, so Close, which sets closed under the
+// write lock, sees every line that was queued before it returns.
 func (j *Journal) enqueue(r slog.Record) {
-	if j.closed.Load() {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	if j.closed {
+		j.dropped.Add(1)
 		return
 	}
 	select {
