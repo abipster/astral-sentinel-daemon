@@ -120,6 +120,9 @@ func (e *Engine) Step(now time.Time, r Readings) []Event {
 	if fired && f.rule.Level.Rank() > level {
 		return append(ev, e.escalate(now, k, f)...)
 	}
+	if fired && e.shortensCountdown(now, f.rule) {
+		return append(ev, e.startCountdown(now, f.rule, refOf(f.index, f.rule)))
+	}
 	return append(ev, e.recover(now, k, top)...)
 }
 

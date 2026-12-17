@@ -19,6 +19,19 @@ func (e *Engine) startCountdown(now time.Time, r config.Rule, ref RuleRef) Event
 	return PoweroffStart{At: now, Countdown: c.Duration, HardTrip: c.HardTrip, Armed: c.Armed, Rule: ref}
 }
 
+// shortensCountdown reports whether the fired rule r is a hard trip that
+// ends sooner than the running countdown. The engine then replaces the
+// countdown and emits a second PoweroffStart, with no abort and no level
+// change; the executor shortens its timer to match. A countdown that ends
+// sooner is kept: a hard trip never lengthens it.
+func (e *Engine) shortensCountdown(now time.Time, r config.Rule) bool {
+	c := e.st.countdown
+	if c == nil || !r.HardTrip || r.Level.Rank() != rankPoweroff {
+		return false
+	}
+	return now.Add(e.settings.Poweroff.HardTripCountdown).Before(c.Start.Add(c.Duration))
+}
+
 // checkCountdown keeps a running countdown while at least one power-off rule
 // holds on known readings (at_level and the dwell are ignored, as in the
 // executor's final check). Otherwise it aborts: signal_lost when no

@@ -125,6 +125,42 @@ func TestPoweroff_HardTripWinsOverNormalRule(t *testing.T) {
 	}
 }
 
+// A hard trip that fires while a normal countdown runs replaces it with the
+// shorter hard-trip countdown: a second PoweroffStart, with no abort and no
+// level change.
+func TestPoweroff_HardTripShortensARunningCountdown(t *testing.T) {
+	cfg := preset(t)
+	tr := newTrace(t, cfg)
+	next := toCountdown(tr)                 // 60 s countdown from t=28
+	ev := tr.hold(next, next+10, pin(12.5)) // the hard trip fires at t=30
+	s := eventsOf[PoweroffStart](ev)
+	if len(s) != 1 || !s[0].At.Equal(at(30)) || !s[0].HardTrip || s[0].Countdown != 10*time.Second ||
+		s[0].Rule.Index != ruleIndex(t, cfg, config.LevelPoweroff, 12.0) {
+		t.Fatalf("PoweroffStart = %+v, want one hard trip of 10s at t=30", s)
+	}
+	if n := len(eventsOf[PoweroffAbort](ev)) + len(eventsOf[LevelChanged](ev)); n != 0 {
+		t.Errorf("got %d PoweroffAbort or LevelChanged, want none", n)
+	}
+	c := tr.e.State().Countdown
+	if c == nil || !c.Start.Equal(at(30)) || c.Duration != 10*time.Second || !c.HardTrip {
+		t.Errorf("Countdown = %+v, want the hard trip from t=30", c)
+	}
+}
+
+// A hard trip never lengthens a countdown that ends sooner.
+func TestPoweroff_HardTripKeepsAShorterCountdown(t *testing.T) {
+	tr := presetTrace(t)
+	next := toCountdown(tr) // 60 s countdown from t=28, ends at t=88
+	tr.hold(next, 77, pin(9.6))
+	ev := tr.hold(78, 80, pin(12.5)) // fires at t=79: 79+10 s is after t=88
+	if n := len(eventsOf[PoweroffStart](ev)); n != 0 {
+		t.Errorf("got %d PoweroffStart, want none", n)
+	}
+	if c := tr.e.State().Countdown; c == nil || !c.Start.Equal(at(28)) || c.HardTrip {
+		t.Errorf("Countdown = %+v, want the normal one from t=28", c)
+	}
+}
+
 // Scenario: Spread rule needs its and condition.
 func TestSpreadRule_NeedsItsAndCondition(t *testing.T) {
 	cfg := preset(t)
