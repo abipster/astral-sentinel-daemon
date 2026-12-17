@@ -93,6 +93,12 @@ func (s *Source) read() (plugin.Sample, error) {
 	if err != nil {
 		return plugin.Sample{}, err
 	}
+	if driver == "" {
+		// No link: unbound, or the device vanished since the stat above.
+		if _, err := os.Stat(devDir); errors.Is(err, fs.ErrNotExist) {
+			return plugin.Sample{}, fmt.Errorf("PCI device is not present: %w", plugin.ErrDeviceGone)
+		}
+	}
 	values := map[string]float64{plugin.MetricGPUDriverNVIDIA: 0, plugin.MetricGPUDriverVFIOPCI: 0}
 	switch driver {
 	case "nvidia":

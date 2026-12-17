@@ -9,12 +9,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
 // DefaultRoot is where the kernel lists hwmon devices.
 const DefaultRoot = "/sys/class/hwmon"
+
+// ErrAmbiguous is wrapped by the error Discover returns when two devices have
+// the same name. That error names both paths, so a source that passes it to
+// callers must drop the paths first (see Redact).
+var ErrAmbiguous = errors.New("hwmon device name is not unique")
+
+// Redact returns err without host paths: an ambiguous-name error becomes a
+// plain one, and any other error is returned as it is.
+func Redact(err error, name string) error {
+	if errors.Is(err, ErrAmbiguous) {
+		return fmt.Errorf("more than one hwmon device named %q: %w", name, plugin.ErrReadFailed)
+	}
+	return err
+}
 
 // Discover returns the directory under root whose "name" file, trimmed,
 // equals name. No match is plugin.ErrDeviceGone. Two matches are an error
@@ -32,7 +47,10 @@ func Discover(root, name string) (string, error) {
 		dir := filepath.Join(root, e.Name())
 		b, err := os.ReadFile(filepath.Join(dir, "name"))
 		if err != nil {
-			continue // not a device, or it vanished while listing
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue // not a device, or it vanished while listing
+			}
+			return "", fmt.Errorf("read hwmon device name: %w", plugin.ErrReadFailed)
 		}
 		if strings.TrimSpace(string(b)) == name {
 			found = append(found, dir)
@@ -44,7 +62,7 @@ func Discover(root, name string) (string, error) {
 	case 1:
 		return found[0], nil
 	default:
-		return "", fmt.Errorf("more than one hwmon device named %q: %s and %s: %w",
-			name, found[0], found[1], plugin.ErrReadFailed)
+		return "", fmt.Errorf("more than one hwmon device named %q: %s and %s: %w: %w",
+			name, found[0], found[1], ErrAmbiguous, plugin.ErrReadFailed)
 	}
 }

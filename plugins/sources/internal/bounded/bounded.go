@@ -49,8 +49,11 @@ func (r *Reader) loop() {
 	for {
 		select {
 		case j := <-r.jobs:
-			j.res <- run(j.fn)
+			res := run(j.fn)
+			// Clear busy before publishing, so a caller woken by the
+			// result can start its next read at once.
 			r.busy.Store(false)
+			j.res <- res
 		case <-r.done:
 			return
 		}

@@ -25,6 +25,9 @@ func TestOptions_Decode(t *testing.T) {
 		{"valid", "name: x\n", "x", false},
 		{"unknown field", "bogus: x\n", "", true},
 		{"bad yaml", "name: [", "", true},
+		{"wrong type", "name: [a]\n", "", true},
+		{"second document", "name: x\n---\nbogus: 1\n", "x", true},
+		{"second document, valid", "name: x\n---\nname: y\n", "x", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,5 +61,21 @@ func TestOptions_Budget(t *testing.T) {
 	}
 	if err := options.Budget(-1); err == nil {
 		t.Error("negative budget accepted")
+	}
+}
+
+type typed struct {
+	Budget time.Duration `yaml:"budget"`
+}
+
+func TestOptions_TypeErrorDoesNotEchoValues(t *testing.T) {
+	var o typed
+	err := options.Decode([]byte("budget: hunter2\n"), &o)
+	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "line 1") {
+		t.Fatalf("got %v", err)
+	}
+	err = options.Decode([]byte("secretkey: 1\n"), &o)
+	if err == nil || strings.Contains(err.Error(), "secretkey") {
+		t.Fatalf("got %v", err)
 	}
 }

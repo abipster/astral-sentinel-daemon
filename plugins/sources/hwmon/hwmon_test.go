@@ -221,3 +221,55 @@ func TestHwmon_Options(t *testing.T) {
 	}
 	_ = src.Close()
 }
+
+func TestHwmon_StatusFlagsKeepScaleOne(t *testing.T) {
+	tr := hwmontest.New(t)
+	addPSU(tr, 0)
+	tr.SetAttr(0, "temp1_alarm", "1\n")
+	tr.SetAttr(0, "power1_alarm", "1\n")
+	extra := "  - {file: temp1_alarm, metric: x.alarm_t}\n  - {file: power1_alarm, metric: x.alarm_p}\n"
+	s, err := newSource(t, psuOpts(tr, extra)).Read(context.Background())
+	if err != nil || s.Values["x.alarm_t"] != 1 || s.Values["x.alarm_p"] != 1 {
+		t.Fatalf("got %v, %v", s.Values, err)
+	}
+}
+
+func TestHwmon_ScaleOverflowFailsTheRead(t *testing.T) {
+	tr := hwmontest.New(t)
+	addPSU(tr, 0)
+	tr.SetAttr(0, "fan1_input", "2\n")
+	extra := "  - {file: fan1_input, metric: x.big, scale: 1e308}\n"
+	s, err := newSource(t, psuOpts(tr, extra)).Read(context.Background())
+	if !errors.Is(err, plugin.ErrReadFailed) || s.Values != nil {
+		t.Fatalf("got %v, %v", s.Values, err)
+	}
+}
+
+func TestHwmon_ReusedNumberOfAnotherDevice(t *testing.T) {
+	tr := hwmontest.New(t)
+	addPSU(tr, 3)
+	src := newSource(t, psuOpts(tr, ""))
+	if _, err := src.Read(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// hwmon3 is now another device with the same files; ours is at hwmon5.
+	tr.RemoveDevice(3)
+	tr.AddDevice(3, "otherdevice")
+	tr.SetAttr(3, "curr2_input", "99000\n")
+	tr.SetAttr(3, "power2_input", "99000000\n")
+	addPSU(tr, 5)
+	s, err := src.Read(context.Background())
+	if err != nil || !near(s.Values[plugin.MetricPSURail12VCurrent], 10) {
+		t.Fatalf("read the wrong device: %v, %v", s.Values, err)
+	}
+}
+
+func TestHwmon_TwoDevicesSameNameHidesPaths(t *testing.T) {
+	tr := hwmontest.New(t)
+	addPSU(tr, 1)
+	addPSU(tr, 2)
+	_, err := newSource(t, psuOpts(tr, "")).Read(context.Background())
+	if !errors.Is(err, plugin.ErrReadFailed) || strings.Contains(err.Error(), tr.HwmonRoot) {
+		t.Fatalf("got %v", err)
+	}
+}

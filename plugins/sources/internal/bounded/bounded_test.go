@@ -150,3 +150,13 @@ func TestBounded_Closed(t *testing.T) {
 		t.Fatal("Do after Close succeeded")
 	}
 }
+
+func TestBounded_BackToBackReadsNeverFalseTimeout(t *testing.T) {
+	r := bounded.New(time.Second)
+	defer r.Close()
+	for i := 0; i < 20000; i++ {
+		if _, err := r.Do(context.Background(), ok); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+}

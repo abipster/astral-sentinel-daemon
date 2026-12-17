@@ -68,3 +68,30 @@ func TestHwmonfs_TwoDevicesSameName(t *testing.T) {
 		t.Error("two devices must not look like a missing device")
 	}
 }
+
+func TestHwmonfs_NameReadError(t *testing.T) {
+	tr := hwmontest.New(t)
+	tr.AddDevice(0, "fakepsu")
+	tr.MakeUnreadable(0, "name") // a directory: reading fails with EISDIR
+	if _, err := hwmonfs.Discover(tr.HwmonRoot, "fakepsu"); !errors.Is(err, plugin.ErrReadFailed) || errors.Is(err, plugin.ErrDeviceGone) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestHwmonfs_RedactDropsPaths(t *testing.T) {
+	tr := hwmontest.New(t)
+	a := tr.AddDevice(1, "fakepsu")
+	tr.AddDevice(2, "fakepsu")
+	_, err := hwmonfs.Discover(tr.HwmonRoot, "fakepsu")
+	if !errors.Is(err, hwmonfs.ErrAmbiguous) {
+		t.Fatalf("got %v", err)
+	}
+	red := hwmonfs.Redact(err, "fakepsu")
+	if strings.Contains(red.Error(), a) || strings.Contains(red.Error(), tr.HwmonRoot) || !errors.Is(red, plugin.ErrReadFailed) {
+		t.Errorf("redacted error %q", red)
+	}
+	other := errors.New("other")
+	if hwmonfs.Redact(other, "x") != other {
+		t.Error("other errors must pass through")
+	}
+}

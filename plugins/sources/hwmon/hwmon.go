@@ -116,8 +116,12 @@ func newMapping(a attribute) (mapping, error) {
 }
 
 // defaultScale converts the raw hwmon unit to SI by the attribute prefix:
-// in, curr and temp are in milli-units, power is in micro-watts.
+// in, curr and temp are in milli-units, power is in micro-watts. Only
+// readings and thresholds are converted; other attributes keep scale 1.
 func defaultScale(file string) float64 {
+	if !isMeasurement(file) {
+		return 1 // status flags such as temp1_alarm are not measurements
+	}
 	switch {
 	case strings.HasPrefix(file, "in"), strings.HasPrefix(file, "curr"), strings.HasPrefix(file, "temp"):
 		return 0.001
@@ -125,6 +129,23 @@ func defaultScale(file string) float64 {
 		return 1e-6
 	}
 	return 1
+}
+
+// measurementSuffixes are the attribute kinds that hold a reading or a
+// threshold, which the default scale applies to.
+var measurementSuffixes = []string{
+	"_input", "_average", "_highest", "_lowest", "_min", "_max", "_crit", "_lcrit",
+	"_emergency", "_cap", "_rated_min", "_rated_max",
+	"_min_hyst", "_max_hyst", "_crit_hyst", "_lcrit_hyst", "_emergency_hyst",
+}
+
+func isMeasurement(file string) bool {
+	for _, s := range measurementSuffixes {
+		if strings.HasSuffix(file, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // Name returns "hwmon".
@@ -149,7 +170,7 @@ func (s *Source) Close() error {
 // read runs on the reader goroutine. On a read error it rediscovers the
 // device once, since it may have returned under another number.
 func (s *Source) read() (plugin.Sample, error) {
-	if s.dir == "" {
+	if !s.cachedDirIsOurs() {
 		if err := s.discover(); err != nil {
 			return plugin.Sample{}, err
 		}
@@ -171,11 +192,21 @@ func (s *Source) sample(values map[string]float64) plugin.Sample {
 	return plugin.Sample{At: time.Now(), Values: values}
 }
 
+// cachedDirIsOurs reports whether the cached directory still holds the
+// device: the number may have been reused by an unrelated device.
+func (s *Source) cachedDirIsOurs() bool {
+	if s.dir == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(s.dir, "name"))
+	return err == nil && strings.TrimSpace(string(b)) == s.devName
+}
+
 func (s *Source) discover() error {
 	dir, err := hwmonfs.Discover(s.root, s.devName)
 	if err != nil {
 		s.dir = ""
-		return err
+		return hwmonfs.Redact(err, s.devName)
 	}
 	s.dir = dir
 	return nil
@@ -192,7 +223,11 @@ func (s *Source) readAll() (map[string]float64, error) {
 		if err != nil || math.IsNaN(raw) || math.IsInf(raw, 0) {
 			return nil, fmt.Errorf("attribute %q is not a number: %w", m.file, plugin.ErrReadFailed)
 		}
-		values[m.metric] = raw * m.scale
+		v := raw * m.scale
+		if math.IsInf(v, 0) {
+			return nil, fmt.Errorf("attribute %q overflows after scaling: %w", m.file, plugin.ErrReadFailed)
+		}
+		values[m.metric] = v
 	}
 	return values, nil
 }
