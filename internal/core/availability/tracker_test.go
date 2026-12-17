@@ -483,15 +483,54 @@ func TestModeHeldWhenPCIDriverUnreadable(t *testing.T) {
 	}
 }
 
-func TestFirstReadingInVMModeEmitsModeChanged(t *testing.T) {
+func TestFirstReadingInVMModeIsSilent(t *testing.T) {
 	r := newRig(t)
 	r.setVM()
 	out := r.step(5)
-	if len(out.Events) != 1 || out.Events[0] != (ModeChanged{At: at(5), From: ModeHost, To: ModeVM}) {
+	if countEvents[ModeChanged](out.Events) != 0 {
 		t.Errorf("events = %+v", out.Events)
 	}
-	if !out.Status.ModeSince.Equal(at(5)) {
-		t.Errorf("ModeSince = %v", out.Status.ModeSince)
+	if out.Status.Mode != ModeVM || !out.Status.ModeSince.Equal(at(5)) {
+		t.Errorf("status = %+v", out.Status)
+	}
+	r.setHost()
+	out = r.step(6)
+	if len(out.Events) < 1 || out.Events[0] != (ModeChanged{At: at(6), From: ModeVM, To: ModeHost}) {
+		t.Errorf("events = %+v", out.Events)
+	}
+}
+
+func TestFirstReadingAfterUnreadableModeSourceIsSilent(t *testing.T) {
+	r := newRig(t)
+	r.absent[pcidrv] = true
+	r.step(0)
+	r.absent[pcidrv] = false
+	r.setVM()
+	out := r.step(1)
+	if countEvents[ModeChanged](out.Events) != 0 || out.Status.Mode != ModeVM {
+		t.Errorf("out = %+v", out)
+	}
+}
+
+func TestModeFlapDoesNotHideDeadPSUSensor(t *testing.T) {
+	r := newRig(t)
+	r.errs[hwmonPSU] = plugin.ErrDeviceGone
+	for s := 0; s < 100; s++ {
+		switch s % 20 {
+		case 10:
+			r.setVM()
+		case 0:
+			r.setHost()
+		}
+		r.step(s)
+	}
+	if !r.source(hwmonPSU).Degraded {
+		t.Error("PSU sensor not degraded despite a mode that flaps faster than the grace")
+	}
+	for _, e := range r.events {
+		if d, ok := e.(SourceDegraded); ok && d.Source == hwmonPSU && !d.Since.Equal(at(0)) {
+			t.Errorf("Since = %v, want %v", d.Since, at(0))
+		}
 	}
 }
 

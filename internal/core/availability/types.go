@@ -54,8 +54,8 @@ const (
 	ReasonNoResult Reason = "no_result"
 )
 
-// ErrBadOptions is returned by New for an empty or duplicate source name, a
-// Grace of zero or less, or an empty ModeSource.
+// ErrBadOptions is returned by New for an empty or duplicate source name or a
+// negative Grace. A zero Grace or an empty ModeSource takes its default.
 var ErrBadOptions = errors.New("bad availability options")
 
 // Defaults of Options. They are Go defaults for now, not config values.

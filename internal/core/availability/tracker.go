@@ -24,6 +24,7 @@ type Tracker struct {
 	modeSince time.Time
 	modeStuck bool // ModeStuck already emitted for this switching episode
 	modeKnown bool // ModeSource is a configured source
+	modeRead  bool // the first mode reading was taken
 }
 
 type source struct {
@@ -36,7 +37,7 @@ type source struct {
 
 // New returns a Tracker for the configured sources. Zero fields of opt take
 // their defaults. It returns ErrBadOptions for an empty or duplicate source
-// name, a Grace of zero or less, or an empty ModeSource.
+// name or a negative Grace.
 func New(sources []string, opt Options) (*Tracker, error) {
 	if opt.Grace == 0 {
 		opt.Grace = DefaultGrace
@@ -102,7 +103,7 @@ func (t *Tracker) Step(now time.Time, results []Result) Output {
 	if changed, from := t.updateMode(now, byName); changed {
 		events = append(events, ModeChanged{At: now, From: from, To: t.mode})
 	}
-	modeChanged := len(events) > 0
+	modeChanged := len(events) > 0 // ModeChanged is the first event
 
 	var samples []plugin.Sample
 	for _, name := range t.names {
@@ -119,7 +120,7 @@ func (t *Tracker) Step(now time.Time, results []Result) Output {
 		if state == StateAvailable {
 			samples = append(samples, res.Sample)
 		}
-		events = append(events, t.updateGrace(now, name, s, modeChanged)...)
+		events = append(events, t.updateGrace(now, name, s, modeChanged && t.gpu[name])...)
 	}
 	events = append(events, t.checkStuck(now)...)
 	return Output{Samples: samples, Events: events, Status: t.Status()}
@@ -143,7 +144,8 @@ func (t *Tracker) Status() Status {
 }
 
 // updateMode reads the mode from the mode source. It reports whether the mode
-// changed and what it was. An unreadable mode source holds the mode.
+// changed and what it was. An unreadable mode source holds the mode. The
+// first reading sets the mode without a change.
 func (t *Tracker) updateMode(now time.Time, byName map[string]Result) (changed bool, from Mode) {
 	from = t.mode
 	if !t.modeKnown {
@@ -166,6 +168,11 @@ func (t *Tracker) updateMode(now time.Time, byName map[string]Result) (changed b
 		mode = ModeVM
 	default:
 		mode = ModeSwitching
+	}
+	if !t.modeRead {
+		t.modeRead = true
+		t.mode, t.modeSince = mode, now
+		return false, from
 	}
 	if mode == t.mode {
 		return false, from
@@ -209,12 +216,13 @@ func (t *Tracker) expected(name string) bool {
 }
 
 // updateGrace runs the missing clock of one source and emits its degraded and
-// restored events. The clock starts at the first missing Step and restarts at
-// every mode change.
-func (t *Tracker) updateGrace(now time.Time, name string, s *source, modeChanged bool) []Event {
+// restored events. The clock starts at the first missing Step. It restarts at
+// a mode change only when restart is set, for the GPU sources, whose
+// expectation depends on the mode.
+func (t *Tracker) updateGrace(now time.Time, name string, s *source, restart bool) []Event {
 	if s.state == StateAvailable {
 		s.missingSince = time.Time{}
-	} else if s.missingSince.IsZero() || modeChanged {
+	} else if s.missingSince.IsZero() || restart {
 		s.missingSince = now
 	}
 	expectedMissing := s.state != StateAvailable && t.expected(name)
