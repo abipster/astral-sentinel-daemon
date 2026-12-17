@@ -38,7 +38,7 @@ func TestOptions_StrictAndValidated(t *testing.T) {
 	tests := []struct{ name, raw, want string }{
 		{"unknown key", "type: host_poweroff\ncommand: reboot\n", "command"},
 		{"negative", "type: host_poweroff\nsync_timeout: -1s\n", "sync_timeout"},
-		{"too long", "type: host_poweroff\nsync_timeout: 31s\n", "sync_timeout"},
+		{"too long", "type: host_poweroff\nsync_timeout: 4s\n", "sync_timeout"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,8 +51,8 @@ func TestOptions_StrictAndValidated(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	a, err := build(t, "type: host_poweroff\nsync_timeout: 30s\n")
-	if err != nil || a.(*Action).opts.SyncTimeout.Seconds() != 30 {
+	a, err := build(t, "type: host_poweroff\nsync_timeout: 3s\n")
+	if err != nil || a.(*Action).opts.SyncTimeout.Seconds() != 3 {
 		t.Fatalf("a=%v err=%v", a, err)
 	}
 }
