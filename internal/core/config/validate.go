@@ -157,6 +157,9 @@ func validateTargetList(e *errs, path string, list []Target) map[Target]bool {
 }
 
 func validateSettings(e *errs, s Settings) {
+	if s.SampleInterval < MinSampleInterval || s.SampleInterval > MaxSampleInterval {
+		e.add("settings.sample_interval", 0, "must be a duration from %s to %s", MinSampleInterval, MaxSampleInterval)
+	}
 	requireMetric(e, "settings.recovery.metric", s.Recovery.Metric)
 	requireFinite(e, "settings.recovery.below", s.Recovery.Below)
 	requirePositive(e, "settings.recovery.window", int64(s.Recovery.Window))
