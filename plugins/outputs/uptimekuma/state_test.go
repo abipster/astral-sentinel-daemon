@@ -65,7 +65,42 @@ func TestHandle_ImmediatePushes(t *testing.T) {
 		{"signal restored", recoveryEvent("signal_restored", 0, "ok", nil), []string{"up|"}},
 		{"source degraded", alertEvent("source_degraded", "", map[string]string{"source": "hwmon"}), []string{"down|hwmon"}},
 		{"source restored", recoveryEvent("source_restored", 0, "ok", map[string]string{"source": "hwmon"}), []string{"up|"}},
-		{"any alert pushes at once", alertEvent("mode_stuck", "", nil), []string{"down|mode_stuck"}},
+		{"informational alert while up pushes nothing", alertEvent("mode_stuck", "", nil), nil},
+	}
+	o := newTestOutput(t, "http://kuma.invalid/push", nil, nil)
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			if err := o.Handle(context.Background(), s.event); err != nil {
+				t.Fatal(err)
+			}
+			got := queued(o)
+			if len(got) != len(s.want) {
+				t.Fatalf("got %d pushes %v, want %d %v", len(got), got, len(s.want), s.want)
+			}
+			for i, w := range s.want {
+				status, text, _ := strings.Cut(w, "|")
+				if got[i].status != status || !strings.Contains(got[i].msg, text) {
+					t.Errorf("push %d = %s %q, want %s containing %q", i, got[i].status, got[i].msg, status, text)
+				}
+			}
+		})
+	}
+}
+
+// TestHandle_InformationalAlertsDoNotFlap checks that an alert which does not
+// set a down state never sends down, and that an alert which clears the last
+// down reason sends up.
+func TestHandle_InformationalAlertsDoNotFlap(t *testing.T) {
+	steps := []struct {
+		name  string
+		event plugin.Event
+		want  []string
+	}{
+		{"power-off starts", alertEvent("poweroff_start", "", map[string]string{"countdown": "60"}), []string{"down|60"}},
+		{"power-off aborts", alertEvent("poweroff_abort", "", nil), []string{"up|"}},
+		{"mode stuck while up", alertEvent("mode_stuck", "", nil), nil},
+		{"power-off again", alertEvent("poweroff_start", "", map[string]string{"countdown": "30"}), []string{"down|30"}},
+		{"mode stuck while down keeps down", alertEvent("mode_stuck", "", nil), []string{"down|mode_stuck"}},
 	}
 	o := newTestOutput(t, "http://kuma.invalid/push", nil, nil)
 	for _, s := range steps {

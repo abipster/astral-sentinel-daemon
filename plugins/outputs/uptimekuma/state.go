@@ -32,8 +32,10 @@ const (
 	statusDown = "down"
 )
 
-// Handle follows the state of the events. It never does I/O: an alert, or a
-// change of the down state, queues one push at once.
+// Handle follows the state of the events. It never does I/O: a change of the
+// down state, or an alert while down, queues one push at once. An alert that
+// leaves the state up (such as poweroff_abort or mode_stuck) queues nothing,
+// so Kuma never flaps on informational events.
 func (o *Output) Handle(_ context.Context, ev plugin.Event) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -44,11 +46,13 @@ func (o *Output) Handle(_ context.Context, ev plugin.Event) error {
 	o.apply(ev)
 	if ev.Kind == plugin.EventAlert {
 		o.lastAlert = alertText(ev)
-		o.queuePush(push{status: statusDown, msg: o.downMsg()})
-		return nil
 	}
-	if after := o.down(); after != before {
+	after := o.down()
+	switch {
+	case after != before:
 		o.queuePush(o.statePush(after))
+	case ev.Kind == kindAlert && after:
+		o.queuePush(push{status: statusDown, msg: o.downMsg()})
 	}
 	return nil
 }
