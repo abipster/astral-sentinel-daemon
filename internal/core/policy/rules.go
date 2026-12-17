@@ -68,11 +68,12 @@ type firing struct {
 
 // evaluateRules updates each rule's dwell for this Step and returns the
 // rule with the highest target level among those that fired, or ok false
-// when none fired. Among rules of the same level, a hard-trip rule wins
+// when none fired. top is the highest target level among the rules that
+// hold, fired or not, and 0 when none holds. Among rules of the same level, a hard-trip rule wins
 // (its countdown is shorter), then the first in config order. Power-off
 // rules cannot fire before the cancel hold-off has passed; their dwell
 // still runs.
-func (e *Engine) evaluateRules(now time.Time, k Readings, level int) (f firing, ok bool) {
+func (e *Engine) evaluateRules(now time.Time, k Readings, level int) (f firing, ok bool, top int) {
 	e.st.anyHolding = false
 	for i, r := range e.rules {
 		d := &e.st.dwells[i]
@@ -81,6 +82,7 @@ func (e *Engine) evaluateRules(now time.Time, k Readings, level int) (f firing, 
 			continue
 		}
 		e.st.anyHolding = true
+		top = max(top, r.Level.Rank())
 		d.hold(now)
 		if !d.lasted(now, r.For) {
 			continue
@@ -92,7 +94,7 @@ func (e *Engine) evaluateRules(now time.Time, k Readings, level int) (f firing, 
 			f, ok = firing{index: i, rule: r}, true
 		}
 	}
-	return f, ok
+	return f, ok, top
 }
 
 // better reports whether fired rule a should be picked over b.

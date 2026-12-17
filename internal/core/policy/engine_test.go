@@ -125,6 +125,42 @@ func TestPoweroff_HardTripWinsOverNormalRule(t *testing.T) {
 	}
 }
 
+// A hard trip that fires while a normal countdown runs replaces it with the
+// shorter hard-trip countdown: a second PoweroffStart, with no abort and no
+// level change.
+func TestPoweroff_HardTripShortensARunningCountdown(t *testing.T) {
+	cfg := preset(t)
+	tr := newTrace(t, cfg)
+	next := toCountdown(tr)                 // 60 s countdown from t=28
+	ev := tr.hold(next, next+10, pin(12.5)) // the hard trip fires at t=30
+	s := eventsOf[PoweroffStart](ev)
+	if len(s) != 1 || !s[0].At.Equal(at(30)) || !s[0].HardTrip || s[0].Countdown != 10*time.Second ||
+		s[0].Rule.Index != ruleIndex(t, cfg, config.LevelPoweroff, 12.0) {
+		t.Fatalf("PoweroffStart = %+v, want one hard trip of 10s at t=30", s)
+	}
+	if n := len(eventsOf[PoweroffAbort](ev)) + len(eventsOf[LevelChanged](ev)); n != 0 {
+		t.Errorf("got %d PoweroffAbort or LevelChanged, want none", n)
+	}
+	c := tr.e.State().Countdown
+	if c == nil || !c.Start.Equal(at(30)) || c.Duration != 10*time.Second || !c.HardTrip {
+		t.Errorf("Countdown = %+v, want the hard trip from t=30", c)
+	}
+}
+
+// A hard trip never lengthens a countdown that ends sooner.
+func TestPoweroff_HardTripKeepsAShorterCountdown(t *testing.T) {
+	tr := presetTrace(t)
+	next := toCountdown(tr) // 60 s countdown from t=28, ends at t=88
+	tr.hold(next, 77, pin(9.6))
+	ev := tr.hold(78, 80, pin(12.5)) // fires at t=79: 79+10 s is after t=88
+	if n := len(eventsOf[PoweroffStart](ev)); n != 0 {
+		t.Errorf("got %d PoweroffStart, want none", n)
+	}
+	if c := tr.e.State().Countdown; c == nil || !c.Start.Equal(at(28)) || c.HardTrip {
+		t.Errorf("Countdown = %+v, want the normal one from t=28", c)
+	}
+}
+
 // Scenario: Spread rule needs its and condition.
 func TestSpreadRule_NeedsItsAndCondition(t *testing.T) {
 	cfg := preset(t)
@@ -213,6 +249,30 @@ func TestRecovery_HysteresisBandClearsTheCalmTimer(t *testing.T) {
 	tr.wantLevel(60, config.LevelThrottle)
 	tr.wantLevel(90, config.LevelThrottle)
 	tr.wantLevel(91, config.LevelWarn) // calm again from t=31
+}
+
+// Recovery does not step below a level whose rule still holds. With the
+// preset, the spread rule holds throttle while gpu.pin_current_max is under
+// recovery's 8.0 A; stepping down anyway would flap every window and latch
+// after three cycles.
+func TestRecovery_HeldWhileARuleForTheLevelHolds(t *testing.T) {
+	tr := presetTrace(t)
+	spread := with(pinsAt(7.5, 4.0, 7.0, 7.0, 7.0, 7.0), "gpu.power", 250) // spread 3.5 A, max 7.5 A
+	ev := tr.hold(0, 400, spread)
+	tr.wantLevel(2, config.LevelThrottle)
+	tr.wantLevel(400, config.LevelThrottle)
+	if n := len(eventsOf[LevelChanged](ev)); n != 1 {
+		t.Errorf("got %d LevelChanged, want the one escalation", n)
+	}
+	if n := len(eventsOf[Latched](ev)); n != 0 {
+		t.Errorf("got %d Latched, want none", n)
+	}
+
+	// Once the rule stops holding, the calm window starts from there.
+	quiet := with(pinsAt(7.5, 4.0, 7.0, 7.0, 7.0, 7.0), "gpu.power", 150)
+	tr.hold(401, 461, quiet)
+	tr.wantLevel(460, config.LevelThrottle)
+	tr.wantLevel(461, config.LevelWarn)
 }
 
 // Scenario: Latch after 3 trips in 24 h.
