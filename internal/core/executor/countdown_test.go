@@ -549,3 +549,38 @@ func TestCountdown_ControllerPanicIsContained(t *testing.T) {
 	h.expire(time.Minute)
 	h.waitStatus("done", func(s executor.Status) bool { return s.Countdown.State == executor.CountdownDone })
 }
+
+// Cancel works after a dry-run or unarmed countdown ended: nothing was
+// issued, so the user can still clear the engine's countdown.
+func TestCancel_AfterDryRunCountdownEnded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		armed  bool
+		dryRun bool
+	}{{"unarmed", false, false}, {"executor dry run", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, ladder())
+			h.opt.DryRun = tc.dryRun
+			h.start()
+			h.poweroffStart(time.Minute, tc.armed, false)
+			h.expire(time.Minute)
+			h.waitStatus("done", func(s executor.Status) bool { return s.Countdown.State == executor.CountdownDone })
+			now := h.clock.Now()
+			if err := h.ex.Cancel(now); err != nil {
+				t.Fatalf("Cancel after a dry-run countdown = %v, want nil", err)
+			}
+			if got := h.eng.Cancels(); len(got) != 1 || !got[0].Equal(now) {
+				t.Errorf("CancelEngine calls = %v, want one at %v", got, now)
+			}
+			if n := len(h.rec.Phase(executor.PhaseCountdownCancelled)); n != 1 {
+				t.Errorf("countdown_cancelled events = %d, want 1", n)
+			}
+			if st := h.ex.Status(); st.Countdown.State != executor.CountdownIdle || st.Counters.CountdownsCancelled != 1 {
+				t.Errorf("status = %+v", st)
+			}
+			if err := h.ex.Cancel(now); !errors.Is(err, executor.ErrNoCountdown) {
+				t.Errorf("second Cancel = %v, want ErrNoCountdown", err)
+			}
+		})
+	}
+}

@@ -94,9 +94,10 @@ func (e *Executor) stopLocked(cd *countdown) {
 
 // Cancel is the user cancelling the countdown. It stops the countdown at
 // once, without waiting for the ladder worker, then calls CancelEngine. The
-// countdown stays stopped even if CancelEngine fails. It returns
-// ErrNoCountdown when no countdown runs and ErrTooLate once the power-off
-// has started.
+// countdown stays stopped even if CancelEngine fails. A dry-run or unarmed
+// countdown that has ended can still be cancelled, as nothing was issued. It
+// returns ErrNoCountdown when no countdown runs and ErrTooLate once the
+// power-off has started.
 func (e *Executor) Cancel(now time.Time) error {
 	e.mu.Lock()
 	cd := e.cd
@@ -104,11 +105,14 @@ func (e *Executor) Cancel(now time.Time) error {
 	case cd == nil:
 		e.mu.Unlock()
 		return ErrNoCountdown
-	case !cd.running():
+	case cd.running():
+		e.stopLocked(cd)
+	case cd.state == CountdownDone && !e.issued:
+		e.cd = nil // a dry-run or unarmed countdown ended: nothing happened, so it can be cancelled
+	default:
 		e.mu.Unlock()
 		return ErrTooLate
 	}
-	e.stopLocked(cd)
 	e.counters.CountdownsCancelled++
 	dry := e.opt.DryRun || !cd.ev.Armed
 	e.mu.Unlock()
