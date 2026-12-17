@@ -54,8 +54,9 @@ honoured for every path: `make install DESTDIR=/tmp/stage` stages a tree.
 2. Review `/etc/astral-sentinel/astral-sentinel.yaml`. Power-off ships unarmed
    (`settings.poweroff.armed: false`); leave it that way until the thresholds
    are calibrated on your host.
-3. Check the config and the secrets without starting the daemon:
-   `sudo sh -c 'set -a && . /etc/astral-sentinel/env && astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml'`
+3. Check the config and the secrets without starting the daemon. `systemd-run`
+   reads the env file the way the unit does (it is not shell input):
+   `sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/astral-sentinel/env /usr/local/bin/astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml`
 4. Load and start the unit:
    `sudo systemctl daemon-reload && sudo systemctl enable --now astral-sentineld`
 
@@ -81,7 +82,7 @@ up your config and secrets.
 3. Diff `/etc/astral-sentinel/env.example` and `examples/astral-sentinel.yaml`
    from the new checkout against your own copies, and add any new names or keys.
 4. `sudo systemctl daemon-reload`
-5. `sudo sh -c 'set -a && . /etc/astral-sentinel/env && astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml'`
+5. `sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/astral-sentinel/env /usr/local/bin/astral-sentineld check /etc/astral-sentinel/astral-sentinel.yaml`
 6. `sudo systemctl start astral-sentineld`
 
 ## Configuration

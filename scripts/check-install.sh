@@ -11,7 +11,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 UNIT="$REPO/deploy/systemd/astral-sentineld.service"
 ENV_EXAMPLE="$REPO/deploy/env/astral-sentinel.env.example"
 TMP_ROOT=$(mktemp -d)
-trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
+trap 'rm -rf "$TMP_ROOT"' EXIT
+trap 'exit 1' INT TERM
 failures=0
 
 fail() {
@@ -80,6 +81,10 @@ check_unit_directives() {
 		'ProtectKernelLogs=yes' \
 		'WantedBy=multi-user.target'
 	do
+		# A later assignment overrides an earlier one, so each key must appear once.
+		key=${line%%=*}
+		count=$(grep -c "^$key=" "$UNIT" || true)
+		[ "$count" = 1 ] || fail "unit sets $key $count times, want once"
 		grep -qxF "$line" "$UNIT" || fail "unit lacks: $line"
 	done
 }
@@ -176,7 +181,8 @@ check_uninstall_keeps_config() {
 }
 
 check_uninstall_purge() {
-	dest="$TMP_ROOT/purge"
+	# The path has a space, so every path in the Makefile must be quoted.
+	dest="$TMP_ROOT/purge stage"
 	make_target "$dest" install
 	make_target "$dest" uninstall PURGE=1
 
