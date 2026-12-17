@@ -1,5 +1,6 @@
 // Package sdnotify sends systemd service notifications (sd_notify) with the
-// standard library only. Without $NOTIFY_SOCKET, as outside systemd or on a
+// standard library only. It is platform code, outside internal/core (Rule 8):
+// the daemon's command gives its Default to the loop as a loop.Notifier. Without $NOTIFY_SOCKET, as outside systemd or on a
 // platform without unix datagram sockets, every call is a no-op.
 package sdnotify
 
@@ -9,7 +10,8 @@ import (
 	"time"
 )
 
-// The states the daemon sends.
+// The states the daemon sends. They are the same strings as loop's
+// NotifyReady, NotifyWatchdog and NotifyStopping.
 const (
 	Ready    = "READY=1"
 	Watchdog = "WATCHDOG=1"
@@ -46,13 +48,7 @@ func WatchdogInterval() (d time.Duration, ok bool) {
 	return time.Duration(usec) * time.Microsecond / 2, true
 }
 
-// Notifier sends one state. The run loop takes one so tests can record what
-// it sends.
-type Notifier interface {
-	Notify(state string) (sent bool, err error)
-}
-
-// Default is the Notifier of $NOTIFY_SOCKET.
+// Default sends to $NOTIFY_SOCKET. It is a loop.Notifier.
 type Default struct{}
 
 // Notify calls the package Notify.

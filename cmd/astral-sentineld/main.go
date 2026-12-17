@@ -34,7 +34,7 @@ import (
 	"github.com/abipster/astral-sentinel-daemon/internal/core/journal"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/loop"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
-	"github.com/abipster/astral-sentinel-daemon/internal/core/sdnotify"
+	"github.com/abipster/astral-sentinel-daemon/internal/platform/sdnotify"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
@@ -112,8 +112,10 @@ func runDaemon(ctx context.Context, args []string, lookup config.LookupFunc, std
 		return 1
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
+	watchdog, _ := sdnotify.WatchdogInterval() // 0, so off, outside systemd
 	d, err := buildDaemon(cfg, lookup, daemonDeps{
-		clock: realClock{}, notifier: sdnotify.Default{}, socketPath: *socket, log: log, journal: stderr,
+		clock: realClock{}, notifier: sdnotify.Default{}, watchdog: watchdog,
+		socketPath: *socket, log: log, journal: stderr,
 	})
 	if err != nil {
 		reportConfigErrors(stderr, *path, err)
@@ -137,8 +139,10 @@ func runDaemon(ctx context.Context, args []string, lookup config.LookupFunc, std
 // daemonDeps are what the daemon takes from its surroundings. Tests replace
 // the clock, the notifier and the socket.
 type daemonDeps struct {
-	clock      daemonClock
-	notifier   sdnotify.Notifier
+	clock    daemonClock
+	notifier loop.Notifier
+	// watchdog is how often to send WATCHDOG=1; 0 sends none.
+	watchdog   time.Duration
 	socketPath string
 	log        *slog.Logger
 	// journal receives the journal lines.
@@ -218,13 +222,14 @@ func buildDaemon(cfg *config.Config, lookup config.LookupFunc, deps daemonDeps) 
 	}
 	d := &daemon{host: h, exe: exe, api: srv, journal: jr, log: deps.log}
 	lp, err := loop.New(srcs, tracker, eng, dsp, exe, loop.Options{
-		Interval: cfg.Settings.SampleInterval,
-		Clock:    deps.clock,
-		Notifier: deps.notifier,
-		Journal:  jr,
-		Observer: &snapshotter{host: h, sinks: h.SampleSinks(), store: store},
-		Teardown: []loop.Teardown{d.stopAPI, h.Stop, jr.Close},
-		Logger:   deps.log,
+		Interval:         cfg.Settings.SampleInterval,
+		Clock:            deps.clock,
+		Notifier:         deps.notifier,
+		WatchdogInterval: deps.watchdog,
+		Journal:          jr,
+		Observer:         &snapshotter{host: h, sinks: h.SampleSinks(), store: store},
+		Teardown:         []loop.Teardown{d.stopAPI, h.Stop, jr.Close},
+		Logger:           deps.log,
 	})
 	if err != nil {
 		_ = jr.Close(context.Background())

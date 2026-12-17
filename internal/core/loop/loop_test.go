@@ -360,10 +360,8 @@ func TestLoop_NotifyErrorIsNotFatal(t *testing.T) {
 }
 
 func TestLoop_WatchdogOnlyWhileHealthy(t *testing.T) {
-	t.Setenv("WATCHDOG_USEC", "30000000")
-	t.Setenv("WATCHDOG_PID", "")
 	h := newHarness(t)
-	h.opt.WatchdogInterval = 0 // from the environment: 15s
+	h.opt.WatchdogInterval = 15 * time.Second
 	h.opt.Interval, h.opt.HealthWindow = time.Second, 2*time.Second
 	h.srcs = []plugin.Source{&looptest.Source{SourceName: "lost", ReadFunc: func(context.Context) (plugin.Sample, error) {
 		return plugin.Sample{}, plugin.ErrDeviceGone // sensor loss alone is healthy

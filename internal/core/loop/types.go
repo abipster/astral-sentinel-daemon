@@ -9,7 +9,6 @@ import (
 	"github.com/abipster/astral-sentinel-daemon/internal/core/availability"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/dispatch"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
-	"github.com/abipster/astral-sentinel-daemon/internal/core/sdnotify"
 )
 
 // The errors of the loop.
@@ -82,6 +81,20 @@ type Observation struct {
 	Stats Stats
 }
 
+// The systemd notification states the loop sends (the sd_notify protocol).
+const (
+	NotifyReady    = "READY=1"
+	NotifyWatchdog = "WATCHDOG=1"
+	NotifyStopping = "STOPPING=1"
+)
+
+// Notifier sends one systemd notification state. The sd_notify socket code
+// is platform code outside core (Rule 8): the command injects it, and tests
+// inject a recorder.
+type Notifier interface {
+	Notify(state string) (sent bool, err error)
+}
+
 // Teardown is one shutdown step after the executor, such as stopping the
 // control API or the plugin host. It must return when ctx is done.
 type Teardown func(ctx context.Context) error
@@ -111,13 +124,13 @@ type Options struct {
 	// NotifyWait bounds how long the executor waits for the dispatcher to
 	// handle an event first (Rule 3). Default DefaultNotifyWait.
 	NotifyWait time.Duration
-	// WatchdogInterval is how often to send WATCHDOG=1. 0 means
-	// sdnotify.WatchdogInterval(); a negative value turns it off.
+	// WatchdogInterval is how often to send WATCHDOG=1, as systemd asks
+	// for it. 0 or less turns it off.
 	WatchdogInterval time.Duration
 	// Clock is the time source. Nil means the real clock.
 	Clock Clock
-	// Notifier sends the systemd notifications. Nil means sdnotify.Default.
-	Notifier sdnotify.Notifier
+	// Notifier sends the systemd notifications. Nil sends none.
+	Notifier Notifier
 	// Journal, if set, records every engine event.
 	Journal Journal
 	// Observer, if set, receives the state after every tick.

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
-	"github.com/abipster/astral-sentinel-daemon/internal/core/sdnotify"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
@@ -108,16 +107,11 @@ func withDefaults(opt Options) (Options, error) {
 	if opt.NotifyWait == 0 {
 		opt.NotifyWait = DefaultNotifyWait
 	}
-	if opt.WatchdogInterval == 0 {
-		if d, ok := sdnotify.WatchdogInterval(); ok {
-			opt.WatchdogInterval = d
-		}
-	}
 	if opt.Clock == nil {
 		opt.Clock = realClock{}
 	}
 	if opt.Notifier == nil {
-		opt.Notifier = sdnotify.Default{}
+		opt.Notifier = noNotifier{}
 	}
 	if opt.Logger == nil {
 		opt.Logger = slog.Default()
@@ -185,7 +179,7 @@ func (l *Loop) tick() {
 	stats := l.recordTick(end.Sub(start), end)
 	if !l.ready {
 		l.ready = true
-		l.notify(sdnotify.Ready)
+		l.notify(NotifyReady)
 	}
 	l.observe(Observation{
 		At: now, Readings: policy.Derive(readings), Engine: state, Availability: out.Status, Stats: stats,
@@ -282,7 +276,7 @@ func (l *Loop) runWatchdog(stop <-chan struct{}, done chan<- struct{}) {
 			return
 		case <-t.C():
 			if l.healthy() {
-				l.notify(sdnotify.Watchdog)
+				l.notify(NotifyWatchdog)
 			}
 		}
 	}
@@ -295,6 +289,11 @@ func (l *Loop) healthy() bool {
 	return !last.IsZero() && l.clock.Now().Sub(last) <= l.opt.HealthWindow
 }
 
+// noNotifier is the Notifier when none is given: it sends nothing.
+type noNotifier struct{}
+
+func (noNotifier) Notify(string) (bool, error) { return false, nil }
+
 // notify sends state. An error is logged, never fatal.
 func (l *Loop) notify(state string) {
 	if _, err := l.opt.Notifier.Notify(state); err != nil {
@@ -306,7 +305,7 @@ func (l *Loop) notify(state string) {
 // flush, so the executor and the teardown steps always have time left.
 func (l *Loop) shutdown() error {
 	close(l.stopping)
-	l.notify(sdnotify.Stopping)
+	l.notify(NotifyStopping)
 
 	l.engMu.Lock()
 	l.closed = true
