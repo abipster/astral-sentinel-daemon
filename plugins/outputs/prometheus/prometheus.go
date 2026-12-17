@@ -118,8 +118,17 @@ func (*Output) Name() string { return Name }
 func (o *Output) Observe(s plugin.Snapshot) {
 	o.mu.Lock()
 	o.st.snap = &s
-	o.st.level, o.st.levelName, o.st.haveLevel = s.Level, s.LevelName, true
+	o.setLevel(s.At, s.Level, s.LevelName)
 	o.mu.Unlock()
+}
+
+// setLevel takes the level unless it is older than the one already held, so a
+// queued event never overwrites newer state. The caller holds o.mu.
+func (o *Output) setLevel(at time.Time, level int, name string) {
+	if o.st.haveLevel && at.Before(o.st.levelAt) {
+		return
+	}
+	o.st.level, o.st.levelName, o.st.levelAt, o.st.haveLevel = level, name, at, true
 }
 
 // Handle counts the event by kind and follows the level.
@@ -128,7 +137,7 @@ func (o *Output) Handle(_ context.Context, ev plugin.Event) error {
 	defer o.mu.Unlock()
 	o.st.events[string(ev.Kind)]++
 	if ev.Kind == plugin.EventLevelChange || ev.Kind == eventRecovery {
-		o.st.level, o.st.levelName, o.st.haveLevel = ev.Level, ev.LevelName, true
+		o.setLevel(ev.At, ev.Level, ev.LevelName)
 	}
 	return nil
 }
