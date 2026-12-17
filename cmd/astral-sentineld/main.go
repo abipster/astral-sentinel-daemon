@@ -242,13 +242,16 @@ func buildDaemon(cfg *config.Config, lookup config.LookupFunc, deps daemonDeps) 
 // run starts the host, the executor (its startup sweep restores what a
 // previous run left) and the control API, then runs the loop until ctx is
 // done. The loop's shutdown stops the executor, the API, the host and the
-// journal, in that order. started is called once everything runs.
+// journal, in that order. started is called once everything runs. If the
+// host or the executor cannot start, run stops what started and closes the
+// journal before it returns the error.
 func (d *daemon) run(ctx context.Context, started func()) error {
 	if err := d.host.Start(ctx); err != nil {
-		return err
+		// A host that failed may have started some plugins: stop it too.
+		return d.abortStart(err, d.host.Stop)
 	}
 	if err := d.exe.Start(ctx); err != nil {
-		return err
+		return d.abortStart(err, d.host.Stop)
 	}
 	apiCtx, stopAPI := context.WithCancel(context.Background())
 	d.apiStop, d.apiDone = stopAPI, make(chan struct{})
@@ -261,6 +264,21 @@ func (d *daemon) run(ctx context.Context, started func()) error {
 	}()
 	started()
 	return d.loop.Run(ctx)
+}
+
+// abortStart runs stops, in the order given (the reverse of the start
+// order), then closes the journal, all within loop.DefaultStopTimeout. It
+// returns err joined with their errors.
+func (d *daemon) abortStart(err error, stops ...loop.Teardown) error {
+	ctx, cancel := context.WithTimeout(context.Background(), loop.DefaultStopTimeout)
+	defer cancel()
+	errs := []error{err}
+	for _, stop := range append(stops, d.journal.Close) {
+		if e := stop(ctx); e != nil {
+			errs = append(errs, e)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // stopAPI stops the control API server and waits for it, at most until ctx
