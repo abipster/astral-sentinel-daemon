@@ -116,11 +116,11 @@ func (e *Engine) Step(now time.Time, r Readings) []Event {
 	ev = append(ev, e.checkCountdown(now, k)...)
 
 	level := e.st.level
-	f, fired := e.evaluateRules(now, k, level)
+	f, fired, top := e.evaluateRules(now, k, level)
 	if fired && f.rule.Level.Rank() > level {
 		return append(ev, e.escalate(now, k, f)...)
 	}
-	return append(ev, e.recover(now, k)...)
+	return append(ev, e.recover(now, k, top)...)
 }
 
 // trackSignals reports ladder metrics that became unknown, and lost ones
@@ -172,12 +172,14 @@ func (e *Engine) escalate(now time.Time, k Readings, f firing) []Event {
 }
 
 // recover tracks the calm dwell and steps down one level each time it has
-// lasted a full window. Unknown readings are not calm. The poweroff level is
-// left only through an abort, never by recovery.
-func (e *Engine) recover(now time.Time, k Readings) []Event {
+// lasted a full window. Unknown readings are not calm, and neither is a Step
+// where a rule for the current level or higher holds (top is the highest
+// level of a holding rule): the level stays while its cause does. The
+// poweroff level is left only through an abort, never by recovery.
+func (e *Engine) recover(now time.Time, k Readings, top int) []Event {
 	rec := e.settings.Recovery
 	rd, known := k[rec.Metric]
-	if e.st.level == rankPoweroff || !known || rd.Value >= rec.Below {
+	if e.st.level == rankPoweroff || !known || rd.Value >= rec.Below || top >= e.st.level {
 		e.st.calm.reset()
 		return nil
 	}

@@ -215,6 +215,30 @@ func TestRecovery_HysteresisBandClearsTheCalmTimer(t *testing.T) {
 	tr.wantLevel(91, config.LevelWarn) // calm again from t=31
 }
 
+// Recovery does not step below a level whose rule still holds. With the
+// preset, the spread rule holds throttle while gpu.pin_current_max is under
+// recovery's 8.0 A; stepping down anyway would flap every window and latch
+// after three cycles.
+func TestRecovery_HeldWhileARuleForTheLevelHolds(t *testing.T) {
+	tr := presetTrace(t)
+	spread := with(pinsAt(7.5, 4.0, 7.0, 7.0, 7.0, 7.0), "gpu.power", 250) // spread 3.5 A, max 7.5 A
+	ev := tr.hold(0, 400, spread)
+	tr.wantLevel(2, config.LevelThrottle)
+	tr.wantLevel(400, config.LevelThrottle)
+	if n := len(eventsOf[LevelChanged](ev)); n != 1 {
+		t.Errorf("got %d LevelChanged, want the one escalation", n)
+	}
+	if n := len(eventsOf[Latched](ev)); n != 0 {
+		t.Errorf("got %d Latched, want none", n)
+	}
+
+	// Once the rule stops holding, the calm window starts from there.
+	quiet := with(pinsAt(7.5, 4.0, 7.0, 7.0, 7.0, 7.0), "gpu.power", 150)
+	tr.hold(401, 461, quiet)
+	tr.wantLevel(460, config.LevelThrottle)
+	tr.wantLevel(461, config.LevelWarn)
+}
+
 // Scenario: Latch after 3 trips in 24 h.
 func TestLatch_AfterThreeTripsIn24h(t *testing.T) {
 	tr := presetTrace(t)
