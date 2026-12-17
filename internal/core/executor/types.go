@@ -35,6 +35,21 @@ type Action interface {
 	Revert(ctx context.Context, saved plugin.State) error
 }
 
+// LateAction is the optional part of an Action that host.ActionHandle
+// implements. After an Apply times out the action may still be running and
+// may still change the host; its Saved values then arrive late. The executor
+// reverts such an action only once Busy is false, with the values of
+// LateSaved, and never with nil (Rule 5). An Action without these methods is
+// reverted with nil.
+type LateAction interface {
+	// Busy reports whether a call is still running. Apply and Revert return
+	// host.ErrBusy meanwhile.
+	Busy() bool
+	// LateSaved returns the Saved values of timed-out Apply calls, oldest
+	// first, and forgets them.
+	LateSaved() []plugin.State
+}
+
 // ActionSource returns the actions bound to a level, in config order.
 type ActionSource func(l config.LevelName) []Action
 
@@ -211,7 +226,8 @@ type AppliedAction struct {
 	Level  config.LevelName
 	Action string
 	// Uncertain is set after a timeout or a panic: the action may or may
-	// not have acted, so it is reverted with Revert(ctx, nil).
+	// not have acted. It is reverted with its late Saved values once they
+	// arrive (LateAction), else with Revert(ctx, nil).
 	Uncertain bool
 }
 

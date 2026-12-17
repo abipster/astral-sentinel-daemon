@@ -112,10 +112,22 @@ type fakeOutput struct {
 	mu     sync.Mutex
 	events []plugin.Event
 	handle func(ctx context.Context, ev plugin.Event) error
+	// inHandle counts the Handle calls that are running; overlap is set when
+	// Close runs while one is.
+	inHandle atomic.Int32
+	overlap  atomic.Bool
 }
 
 func (*fakeOutput) Name() string { return "toutput" }
+func (o *fakeOutput) Close() error {
+	if o.inHandle.Load() > 0 {
+		o.overlap.Store(true)
+	}
+	return o.closeCounter.Close()
+}
 func (o *fakeOutput) Handle(ctx context.Context, ev plugin.Event) error {
+	o.inHandle.Add(1)
+	defer o.inHandle.Add(-1)
 	if o.handle != nil {
 		if err := o.handle(ctx, ev); err != nil {
 			return err
@@ -137,6 +149,7 @@ type starterOutput struct {
 	fakeOutput
 	startErr  error
 	healthErr error
+	health    func() error
 	started   atomic.Bool
 }
 
@@ -144,7 +157,12 @@ func (s *starterOutput) Start(context.Context) error {
 	s.started.Store(true)
 	return s.startErr
 }
-func (s *starterOutput) Health() error { return s.healthErr }
+func (s *starterOutput) Health() error {
+	if s.health != nil {
+		return s.health()
+	}
+	return s.healthErr
+}
 
 type fakeAction struct {
 	closeCounter

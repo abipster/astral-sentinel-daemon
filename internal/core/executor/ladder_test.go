@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/internal/core/config"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/executor"
+	"github.com/abipster/astral-sentinel-daemon/internal/core/executor/executortest"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/host"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
@@ -324,5 +326,174 @@ func TestSubmit_IgnoresUnknownLevelAndOtherEvents(t *testing.T) {
 	settle()
 	if st := h.ex.Status(); st.DesiredLevel != config.LevelWarn || len(h.opsOf("revert")) != 0 {
 		t.Errorf("status = %+v, want warn kept", st)
+	}
+}
+
+// timedOut makes the action's Apply time out like the host handle's: busy,
+// with the real Saved values arriving later.
+func timedOut(a *executortest.Action) {
+	a.ApplyFunc = func(context.Context, plugin.Request) (plugin.Result, error) {
+		a.SetBusy(true)
+		return plugin.Result{}, host.ErrTimeout
+	}
+}
+
+// savedOf returns the Saved values of the recorded revert calls of name.
+func (h *harness) revertSaved(name string) []string {
+	var out []string
+	for _, c := range h.log.Calls() {
+		if c.Op == "revert" && c.Action == name {
+			out = append(out, string(c.Saved))
+		}
+	}
+	return out
+}
+
+// A slow but successful change is reverted with its real saved value (Rule 5).
+func TestLadder_TimedOutApplyIsRevertedWithItsLateSaved(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelThrottle: {"slow"}})
+	timedOut(h.act("slow"))
+	h.start()
+	h.level(policy.LevelOK, config.LevelThrottle)
+	h.waitApplied(config.LevelThrottle)
+	h.act("slow").Land(plugin.State("original"))
+
+	h.level(config.LevelThrottle, policy.LevelOK)
+	h.waitApplied(policy.LevelOK)
+	wantOps(t, h.revertSaved("slow"), []string{"original"})
+}
+
+// Several late values are reverted newest first, so the oldest is last.
+func TestLadder_SeveralLateValuesRevertNewestFirst(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"slow"}})
+	timedOut(h.act("slow"))
+	h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	h.act("slow").Land(plugin.State("first"))
+	h.act("slow").Land(plugin.State("second"))
+	h.level(config.LevelWarn, policy.LevelOK)
+	h.waitApplied(policy.LevelOK)
+	wantOps(t, h.revertSaved("slow"), []string{"second", "first"})
+}
+
+// A late call that saved nothing is reverted with nil.
+func TestLadder_LateWithoutSavedRevertsWithNil(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"slow"}})
+	timedOut(h.act("slow"))
+	h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	h.act("slow").Land(nil)
+	h.level(config.LevelWarn, policy.LevelOK)
+	h.waitApplied(policy.LevelOK)
+	if got := h.log.Calls(); got[len(got)-1].Op != "revert" || got[len(got)-1].Saved != nil {
+		t.Errorf("calls = %+v, want a last revert with nil", got)
+	}
+}
+
+// While the late result is missing the revert is not made, the ladder goes
+// on, and the entry stays marked until the result arrives.
+func TestLadder_BusyActionKeepsItsRevertUntilTheResultArrives(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"slow", "next"}})
+	timedOut(h.act("slow"))
+	h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+
+	h.level(config.LevelWarn, policy.LevelOK)
+	h.waitApplied(policy.LevelOK) // not blocked by the busy action
+	wantOps(t, h.opsOf("revert"), []string{"next"})
+	if st := h.ex.Status(); len(st.Applied) != 1 || st.Applied[0].Action != "slow" || !st.Applied[0].Uncertain {
+		t.Fatalf("applied = %+v, want slow kept as uncertain", st.Applied)
+	}
+
+	h.act("slow").Land(plugin.State("original"))
+	h.level(policy.LevelOK, config.LevelWarn) // the next wake retries it
+	h.waitApplied(config.LevelWarn)
+	h.waitStatus("the late revert", func(executor.Status) bool { return len(h.revertSaved("slow")) == 1 })
+	wantOps(t, h.revertSaved("slow"), []string{"original"})
+}
+
+// ErrBusy from Apply is a failure, and nothing is kept for it.
+func TestLadder_BusyApplyIsNotSuccess(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"a"}})
+	h.act("a").ApplyFunc = func(context.Context, plugin.Request) (plugin.Result, error) {
+		return plugin.Result{}, host.ErrBusy
+	}
+	h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	evs := h.rec.Phase(executor.PhaseApply)
+	if len(evs) != 1 || evs[0].Fields[executor.FieldStatus] != "error" {
+		t.Fatalf("apply events = %+v, want one error", evs)
+	}
+	if st := h.ex.Status(); len(st.Applied) != 0 || st.Counters.Applies != 0 || st.Counters.Failures != 1 {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// ErrBusy from Revert does not drop the entry: it is retried.
+func TestLadder_BusyRevertIsRetried(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"a"}})
+	var mu sync.Mutex
+	busy := true
+	h.act("a").RevertFunc = func(context.Context, plugin.State) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if busy {
+			return host.ErrBusy
+		}
+		return nil
+	}
+	h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	h.level(config.LevelWarn, policy.LevelOK)
+	h.waitApplied(policy.LevelOK)
+	if st := h.ex.Status(); len(st.Applied) != 1 || st.Counters.Reverts != 0 {
+		t.Fatalf("status = %+v, want the revert kept and not counted", st)
+	}
+	mu.Lock()
+	busy = false
+	mu.Unlock()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitStatus("the retried revert", func(s executor.Status) bool { return s.Counters.Reverts == 1 })
+	wantOps(t, h.revertSaved("a"), []string{"a", "a"})
+}
+
+// Shutdown waits, bounded by its context, for a busy action's result, then
+// reverts with it.
+func TestShutdown_WaitsForTheLateResult(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"slow"}})
+	timedOut(h.act("slow"))
+	ex := h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		h.act("slow").Land(plugin.State("original"))
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := ex.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantOps(t, h.revertSaved("slow"), []string{"original"})
+}
+
+func TestShutdown_BusyActionIsBoundedByTheContext(t *testing.T) {
+	h := newHarness(t, map[config.LevelName][]string{config.LevelWarn: {"slow"}})
+	timedOut(h.act("slow"))
+	ex := h.start()
+	h.level(policy.LevelOK, config.LevelWarn)
+	h.waitApplied(config.LevelWarn)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := ex.Shutdown(ctx); !errors.Is(err, host.ErrBusy) {
+		t.Fatalf("Shutdown = %v, want ErrBusy", err)
+	}
+	if got := h.opsOf("revert"); len(got) != 0 {
+		t.Errorf("reverts = %v, want none for a busy action", got)
 	}
 }

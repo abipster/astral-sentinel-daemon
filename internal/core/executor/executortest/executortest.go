@@ -203,6 +203,45 @@ type Action struct {
 	Log        *Log
 	ApplyFunc  func(ctx context.Context, req plugin.Request) (plugin.Result, error)
 	RevertFunc func(ctx context.Context, saved plugin.State) error
+
+	lateMu sync.Mutex
+	busy   bool
+	late   []plugin.State
+}
+
+// SetBusy sets what Busy reports, like host.ActionHandle after a timeout.
+func (a *Action) SetBusy(b bool) {
+	a.lateMu.Lock()
+	defer a.lateMu.Unlock()
+	a.busy = b
+}
+
+// Land ends a timed-out Apply that was still running: Busy turns false and
+// saved is what LateSaved returns next (nothing for a nil saved).
+func (a *Action) Land(saved plugin.State) {
+	a.lateMu.Lock()
+	defer a.lateMu.Unlock()
+	a.busy = false
+	if len(saved) > 0 {
+		a.late = append(a.late, saved)
+	}
+}
+
+// Busy implements executor.LateAction.
+func (a *Action) Busy() bool {
+	a.lateMu.Lock()
+	defer a.lateMu.Unlock()
+	return a.busy
+}
+
+// LateSaved implements executor.LateAction: it returns the Land values,
+// oldest first, and forgets them.
+func (a *Action) LateSaved() []plugin.State {
+	a.lateMu.Lock()
+	defer a.lateMu.Unlock()
+	out := a.late
+	a.late = nil
+	return out
 }
 
 // NewAction returns an Action that records its calls in log.

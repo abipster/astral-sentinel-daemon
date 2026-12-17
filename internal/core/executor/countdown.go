@@ -19,6 +19,7 @@ type countdown struct {
 	state    CountdownState
 	timer    Timer
 	stopped  chan struct{} // closed by stopLocked: cancel, abort or shutdown
+	reset    chan struct{} // 1 slot: the timer was replaced, wait on the new one
 	finished chan struct{} // closed when the goroutine exits
 }
 
@@ -29,7 +30,8 @@ func (cd *countdown) running() bool {
 
 // startCountdown starts a countdown for PoweroffStart. Its deadline is the
 // engine's time plus the countdown, so a queue delay shortens the wait and
-// never lengthens it. A PoweroffStart while a countdown runs is ignored.
+// never lengthens it. A PoweroffStart while a countdown runs is ignored,
+// except a hard trip that ends sooner (see shortenCountdown).
 func (e *Executor) startCountdown(ev policy.PoweroffStart) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -37,6 +39,10 @@ func (e *Executor) startCountdown(ev policy.PoweroffStart) {
 		return
 	}
 	if old := e.cd; old != nil && (old.state != CountdownDone || e.issued) {
+		if old.state == CountdownCounting && ev.HardTrip {
+			e.shortenCountdown(old, ev)
+			return
+		}
 		e.log.Warn("executor: ignoring PoweroffStart, a countdown is already running", "state", old.state)
 		return
 	}
@@ -45,6 +51,7 @@ func (e *Executor) startCountdown(ev policy.PoweroffStart) {
 		deadline: ev.At.Add(ev.Countdown),
 		state:    CountdownCounting,
 		stopped:  make(chan struct{}),
+		reset:    make(chan struct{}, 1),
 		finished: make(chan struct{}),
 	}
 	e.cd = cd
@@ -56,6 +63,34 @@ func (e *Executor) startCountdown(ev policy.PoweroffStart) {
 	})
 	cd.timer = e.clock.NewTimer(max(0, cd.deadline.Sub(e.clock.Now())))
 	go e.runCountdown(cd)
+}
+
+// shortenCountdown handles the second PoweroffStart of decision A: a hard
+// trip while a countdown counts, with no abort and no level change. When
+// its At + Countdown is earlier than the running deadline, the deadline
+// moves there and the countdown takes the hard trip's flags and rule;
+// otherwise the event is ignored. The event is reported before the new timer
+// exists, so the outputs have it before the shortened deadline can fire
+// (Rule 3). e.mu must be held and cd must be counting.
+func (e *Executor) shortenCountdown(cd *countdown, ev policy.PoweroffStart) {
+	deadline := ev.At.Add(ev.Countdown)
+	if !deadline.Before(cd.deadline) {
+		e.log.Info("executor: ignoring a hard trip that would not end the countdown sooner",
+			"deadline", cd.deadline, "hard_trip_deadline", deadline)
+		return
+	}
+	cd.ev, cd.deadline = ev, deadline
+	e.emit(report{
+		phase: PhaseCountdownStarted, outcome: OutcomeOK, level: rankPoweroff,
+		dryRun:  e.opt.DryRun || !ev.Armed,
+		message: fmt.Sprintf("power-off countdown shortened to %s by a hard trip", ev.Countdown),
+	})
+	cd.timer.Stop()
+	cd.timer = e.clock.NewTimer(max(0, deadline.Sub(e.clock.Now())))
+	select {
+	case cd.reset <- struct{}{}:
+	default:
+	}
 }
 
 // abortCountdown stops a counting or checking countdown with reason. It
@@ -94,9 +129,10 @@ func (e *Executor) stopLocked(cd *countdown) {
 
 // Cancel is the user cancelling the countdown. It stops the countdown at
 // once, without waiting for the ladder worker, then calls CancelEngine. The
-// countdown stays stopped even if CancelEngine fails. It returns
-// ErrNoCountdown when no countdown runs and ErrTooLate once the power-off
-// has started.
+// countdown stays stopped even if CancelEngine fails. A dry-run or unarmed
+// countdown that has ended can still be cancelled, as nothing was issued. It
+// returns ErrNoCountdown when no countdown runs and ErrTooLate once the
+// power-off has started.
 func (e *Executor) Cancel(now time.Time) error {
 	e.mu.Lock()
 	cd := e.cd
@@ -104,11 +140,14 @@ func (e *Executor) Cancel(now time.Time) error {
 	case cd == nil:
 		e.mu.Unlock()
 		return ErrNoCountdown
-	case !cd.running():
+	case cd.running():
+		e.stopLocked(cd)
+	case cd.state == CountdownDone && !e.issued:
+		e.cd = nil // a dry-run or unarmed countdown ended: nothing happened, so it can be cancelled
+	default:
 		e.mu.Unlock()
 		return ErrTooLate
 	}
-	e.stopLocked(cd)
 	e.counters.CountdownsCancelled++
 	dry := e.opt.DryRun || !cd.ev.Armed
 	e.mu.Unlock()
@@ -130,10 +169,17 @@ func (e *Executor) runCountdown(cd *countdown) {
 	defer close(cd.finished)
 	defer e.recoverCountdown(cd)
 
-	select {
-	case <-cd.stopped:
-		return
-	case <-cd.timer.C():
+	for fired := false; !fired; {
+		e.mu.Lock()
+		timer := cd.timer
+		e.mu.Unlock()
+		select {
+		case <-cd.stopped:
+			return
+		case <-cd.reset: // shortened: wait on the new timer
+		case <-timer.C():
+			fired = true
+		}
 	}
 	if !e.enterChecking(cd) {
 		return

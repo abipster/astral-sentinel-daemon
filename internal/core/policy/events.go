@@ -63,7 +63,11 @@ type Latched struct {
 // LatchCleared reports that ClearLatch cleared the latch.
 type LatchCleared struct{ At time.Time }
 
-// PoweroffStart tells the executor to start a power-off countdown.
+// PoweroffStart tells the executor to start a power-off countdown. While a
+// normal countdown runs, a hard-trip rule that fires and would end sooner
+// emits a second PoweroffStart (HardTrip true, the hard-trip countdown from
+// At), with no PoweroffAbort before it: the executor must then shorten the
+// running countdown to At + Countdown.
 type PoweroffStart struct {
 	At        time.Time
 	Countdown time.Duration

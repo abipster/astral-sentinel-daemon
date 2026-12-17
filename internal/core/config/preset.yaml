@@ -24,7 +24,7 @@ sources:
   # /sys/class/hwmon/hwmon*/name for your PSU; `file` is an attribute file in
   # that directory (ls it to see which exist). Values are scaled to SI units.
   - type: hwmon
-    name: corsairpsu
+    name: ""  # required: your PSU's hwmon name, see /sys/class/hwmon/hwmon*/name
     attributes:
       - {file: curr2_input, metric: psu.rail12v.current}
       - {file: power2_input, metric: psu.rail12v.power}
@@ -64,7 +64,8 @@ rules:
   - {metric: gpu.pin_current_max, above: 12.0, for: 1s, level: poweroff, hard_trip: true}
 
 # The actions bound to each level, run in order when the level is entered.
-# Each action plugin validates its own fields.
+# Each action plugin validates its own fields. Any action also takes an
+# optional `timeout` (default 5s): how long one of its calls may take.
 levels:
   warn:
     actions: []

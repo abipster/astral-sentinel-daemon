@@ -67,7 +67,10 @@ type Host struct {
 	stopOnce sync.Once
 
 	workers sync.WaitGroup
-	abort   chan struct{} // closed when Stop gives up draining
+	// abort is canceled when Stop gives up draining; it also cancels the
+	// Handle calls that are running.
+	abort       context.Context
+	abortCancel context.CancelFunc
 }
 
 // New builds every plugin the config names: sources, outputs and the actions
@@ -79,8 +82,8 @@ func New(cfg *config.Config, env plugin.Env, opts ...Option) (*Host, error) {
 		queueSize: DefaultQueueSize,
 		timeout:   DefaultTimeout,
 		actions:   map[config.LevelName][]*ActionHandle{},
-		abort:     make(chan struct{}),
 	}
+	h.abort, h.abortCancel = context.WithCancel(context.Background())
 	for _, o := range opts {
 		o(h)
 	}
@@ -159,8 +162,17 @@ func (h *Host) buildActions(cfg *config.Config, env plugin.Env, fail func(path, 
 				fail(path, "%s", unknown("action", b.Type, plugin.ActionNames()))
 				continue
 			}
+			// timeout is the host's own key: the action never sees it.
+			timeout, raw, err := config.SplitTimeout(b.Raw)
+			if err != nil {
+				fail(path+".timeout", "%v", err)
+				continue
+			}
+			if timeout == 0 {
+				timeout = h.timeout
+			}
 			act, err := construct(func() (plugin.Action, error) {
-				return f(plugin.ActionConfig{Name: b.Type, Raw: b.Raw}, env)
+				return f(plugin.ActionConfig{Name: b.Type, Raw: raw}, env)
 			})
 			if err != nil {
 				fail(path, "%v", err)
@@ -169,7 +181,7 @@ func (h *Host) buildActions(cfg *config.Config, env plugin.Env, fail func(path, 
 			h.actions[l.Name] = append(h.actions[l.Name], &ActionHandle{
 				entry:   newEntry("action", b.Type, path, act),
 				act:     act,
-				timeout: h.timeout,
+				timeout: timeout,
 			})
 		}
 	}
@@ -244,10 +256,11 @@ func (h *Host) Start(ctx context.Context) error {
 		e.start(ctx, h.timeout, h.log)
 	}
 	for _, o := range h.outputs {
+		o.workerDone = make(chan struct{})
 		h.workers.Add(1)
 		go func() {
 			defer h.workers.Done()
-			o.run(h.timeout, h.abort)
+			o.run(h.abort, h.timeout)
 		}()
 	}
 	return nil
@@ -281,6 +294,7 @@ func (h *Host) Stop(ctx context.Context) error {
 }
 
 func (h *Host) stop(ctx context.Context) error {
+	defer h.abortCancel()
 	h.mu.Lock()
 	h.stopped = true
 	for _, o := range h.outputs {
@@ -293,15 +307,25 @@ func (h *Host) stop(ctx context.Context) error {
 	select {
 	case <-drained:
 	case <-ctx.Done():
-		close(h.abort)
+		h.abortCancel()
 	}
 	return h.closeAll()
 }
 
-// closeAll closes every plugin and joins the errors.
+// closeAll closes every plugin and joins the errors. A plugin with a call
+// still running in it (a worker inside Handle, an action inside Apply) gets
+// one timeout to finish all together; if it does not, it is left open and
+// logged, because Close must not run while a call is inside the plugin.
 func (h *Host) closeAll() error {
+	grace, cancel := context.WithTimeout(context.Background(), h.timeout)
+	defer cancel()
 	var errs []error
 	for _, e := range h.allEntries() {
+		if !e.quiet(grace) {
+			h.log.Error("plugin left open: a call is still running", "kind", e.kind, "type", e.typ, "path", e.path)
+			errs = append(errs, fmt.Errorf("%s: %w", e.path, e.skipClose()))
+			continue
+		}
 		if err := e.close(h.timeout); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", e.path, err))
 		}
@@ -314,8 +338,16 @@ func (h *Host) closeAll() error {
 func (h *Host) Status() []PluginStatus {
 	entries := h.allEntries()
 	out := make([]PluginStatus, len(entries))
+	// The Health calls run together, so a slow one costs one timeout, not
+	// one per plugin.
+	var wg sync.WaitGroup
 	for i, e := range entries {
-		out[i] = e.status(h.timeout)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = e.status(h.timeout)
+		}()
 	}
+	wg.Wait()
 	return out
 }
