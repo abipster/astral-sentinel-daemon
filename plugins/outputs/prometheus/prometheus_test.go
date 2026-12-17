@@ -283,13 +283,13 @@ func TestPrometheus_ObserveNeverBlocks(t *testing.T) {
 	if err := o.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer o.Close()
+	defer func() { _ = o.Close() }()
 	// A client that sends a request and then never reads the response.
 	conn, err := net.Dial("tcp", o.Addr())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_, _ = conn.Write([]byte("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n"))
 
 	var worst time.Duration
@@ -460,7 +460,7 @@ func TestPrometheus_StartAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.Contains(string(body), "astral_gpu_power 400") {
 		t.Errorf("status %d body %s", resp.StatusCode, body)
 	}
@@ -479,7 +479,7 @@ func TestPrometheus_StartAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("port not free: %v", err)
 	}
-	ln.Close()
+	_ = ln.Close()
 	if o.Health() == nil {
 		t.Error("Health is nil after Close")
 	}
@@ -500,7 +500,7 @@ func TestPrometheus_PortInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer taken.Close()
+	defer func() { _ = taken.Close() }()
 	o := newOutput(t, "")
 	o.addr = taken.Addr().String()
 	if err := o.Start(context.Background()); err == nil {
@@ -517,8 +517,8 @@ func TestPrometheus_ServerFailureShowsInHealth(t *testing.T) {
 	if err := o.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer o.Close()
-	o.ln.Close() // the accept loop fails with a non-shutdown error
+	defer func() { _ = o.Close() }()
+	_ = o.ln.Close() // the accept loop fails with a non-shutdown error
 	deadline := time.Now().Add(2 * time.Second)
 	for o.Health() == nil && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

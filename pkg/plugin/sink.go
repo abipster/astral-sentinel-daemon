@@ -63,7 +63,7 @@ type LoopStats struct {
 }
 
 // PluginCounters holds the error counters of one plugin.
-type PluginCounters struct {
+type PluginCounters struct { //nolint:revive // the name is the one the ticket specifies
 	// Kind is "source", "output" or "action"; Type is the registered name.
 	Kind, Type string
 	// Errors, Panics, Timeouts and Dropped count failed calls, panics,
