@@ -706,3 +706,54 @@ func TestLoop_SamplesStampedDuringTheReadEscalate(t *testing.T) {
 		t.Fatalf("engine state = %+v, want poweroff: readings stamped during the read were dropped", s)
 	}
 }
+
+// TestLoop_ReadLiveAppliesAvailability: the final check sees what a tick
+// would. While the GPU driver is switching, the GPU source's values are
+// left out, and the mode change the live read found is dispatched.
+func TestLoop_ReadLiveAppliesAvailability(t *testing.T) {
+	h := newHarness(t)
+	mode := looptest.NewSource(availability.DefaultModeSource, h.clock.Now,
+		values(plugin.MetricGPUDriverNVIDIA, 1.0, plugin.MetricGPUDriverVFIOPCI, 1.0))
+	gpu := looptest.NewSource("nvml", h.clock.Now, values("gpu.v", 5.0))
+	host := looptest.NewSource("host", h.clock.Now, values("host.v", 3.0))
+	tr, err := availability.New([]string{mode.Name(), gpu.Name(), host.Name()}, availability.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.av = tr
+	h.srcs = []plugin.Source{mode, gpu, host}
+	h.start(1)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, err := h.l.ReadLive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r["gpu.v"]; ok || r["host.v"].Value != 3 {
+		t.Fatalf("ReadLive = %v, want host.v and no gpu.v while switching", r)
+	}
+	if !looptest.WaitFor(wait, func() bool {
+		for _, ev := range h.dsp.Events() {
+			if mc, ok := ev.(availability.ModeChanged); ok && mc.To == availability.ModeSwitching {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Errorf("dispatched %v, want the ModeChanged to switching", h.dsp.Events())
+	}
+}
+
+// TestLoop_ReadLiveWithNothingUsableIsEmpty: when availability lets no
+// sample through, the final check gets no reading, so it cannot pass.
+func TestLoop_ReadLiveWithNothingUsableIsEmpty(t *testing.T) {
+	h := newHarness(t)
+	h.srcs = []plugin.Source{looptest.NewSource("gone", h.clock.Now, values("g.v", 4.0))}
+	h.av = passAvailability{hide: map[string]bool{"gone": true}}
+	h.start(1)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if r, err := h.l.ReadLive(ctx); err != nil || len(r) != 0 {
+		t.Fatalf("ReadLive = %v, %v; want no readings", r, err)
+	}
+}

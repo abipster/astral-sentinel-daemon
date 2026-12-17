@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/abipster/astral-sentinel-daemon/internal/core/availability"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
 	"github.com/abipster/astral-sentinel-daemon/internal/core/sdnotify"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
@@ -159,7 +158,7 @@ func (l *Loop) run(ctx context.Context) error {
 		case <-ticker.C():
 			l.tick()
 		case req := <-l.liveReq:
-			req.reply <- l.readRound(l.liveDeadline(req.ctx))
+			req.reply <- l.liveRound(req.ctx)
 		}
 	}
 }
@@ -381,11 +380,27 @@ func (l *Loop) liveDeadline(ctx context.Context) time.Duration {
 	return max(d, time.Millisecond)
 }
 
+// liveRound reads every source for the final check and passes the results
+// through availability, as a tick does, so the check never uses a reading
+// the tick would ignore, such as a GPU source while the mode is switching.
+// The availability events go to the dispatcher. It runs on the loop
+// goroutine only.
+func (l *Loop) liveRound(ctx context.Context) policy.Readings {
+	results := l.readRound(l.liveDeadline(ctx))
+	now := l.clock.Now() // after the reads, as in tick
+	out := l.av.Step(now, results)
+	l.engMu.Lock()
+	l.fanOutLocked(now, out.Events, nil)
+	l.engMu.Unlock()
+	return policy.FromSamples(out.Samples...)
+}
+
 // ReadLive reads every source now, on the loop goroutine between ticks, and
-// returns the readings of the reads that succeeded. A failed read is absent,
-// never 0. It implements the executor's LiveReader for the final check.
+// returns the readings availability lets through. A failed or hidden read is
+// absent, never 0: with nothing usable the readings are empty, and the final
+// check fails safe (Rule 2). It implements the executor's LiveReader.
 func (l *Loop) ReadLive(ctx context.Context) (policy.Readings, error) {
-	req := liveReq{ctx: ctx, reply: make(chan []availability.Result, 1)}
+	req := liveReq{ctx: ctx, reply: make(chan policy.Readings, 1)}
 	select {
 	case l.liveReq <- req:
 	case <-ctx.Done():
@@ -393,19 +408,12 @@ func (l *Loop) ReadLive(ctx context.Context) (policy.Readings, error) {
 	case <-l.stopping:
 		return nil, ErrStopped
 	}
-	var results []availability.Result
 	select {
-	case results = <-req.reply:
+	case r := <-req.reply:
+		return r, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	var samples []plugin.Sample
-	for _, r := range results {
-		if r.Err == nil {
-			samples = append(samples, r.Sample)
-		}
-	}
-	return policy.FromSamples(samples...), nil
 }
 
 // CancelEngine runs Engine.Cancel serialised with Step and fans out its

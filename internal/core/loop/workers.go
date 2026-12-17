@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/abipster/astral-sentinel-daemon/internal/core/availability"
+	"github.com/abipster/astral-sentinel-daemon/internal/core/policy"
 	"github.com/abipster/astral-sentinel-daemon/pkg/plugin"
 )
 
@@ -139,5 +140,5 @@ func (l *Loop) countReads(results []availability.Result) {
 // liveReq asks the loop goroutine for an extra read round.
 type liveReq struct {
 	ctx   context.Context
-	reply chan []availability.Result
+	reply chan policy.Readings
 }
