@@ -82,6 +82,17 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// runArgs runs the daemon on validConfig with a control socket of its own.
+func runArgs(t *testing.T) []string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "run") // short: unix socket paths are limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return []string{"run", "--config", validConfig(t), "--control-socket", filepath.Join(dir, "c.sock")}
+}
+
 // validConfig writes a config that only names registered plugins.
 func validConfig(t *testing.T) string {
 	t.Helper()
@@ -105,7 +116,7 @@ func TestRun_StartsAndStopsFromConfig(t *testing.T) {
 	var stdout, stderr safeBuffer
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"run", "--config", validConfig(t)}, noEnv, &stdout, &stderr)
+		done <- run(ctx, runArgs(t), noEnv, &stdout, &stderr)
 	}()
 	waitForOutput(t, &stdout, "running")
 	cancel()
