@@ -145,10 +145,20 @@ type Target struct {
 
 // Settings holds the policy timings and the power-off arming flag.
 type Settings struct {
-	Recovery Recovery `yaml:"recovery"`
-	Latch    Latch    `yaml:"latch"`
-	Poweroff Poweroff `yaml:"poweroff"`
+	// SampleInterval is how often the run loop reads the sources and steps
+	// the policy engine.
+	SampleInterval time.Duration `yaml:"sample_interval"`
+	Recovery       Recovery      `yaml:"recovery"`
+	Latch          Latch         `yaml:"latch"`
+	Poweroff       Poweroff      `yaml:"poweroff"`
 }
+
+// The bounds of settings.sample_interval, and its default: 5 Hz.
+const (
+	DefaultSampleInterval = 200 * time.Millisecond
+	MinSampleInterval     = 50 * time.Millisecond
+	MaxSampleInterval     = 5 * time.Second
+)
 
 // Recovery decides when the daemon steps down one level.
 type Recovery struct {
@@ -184,8 +194,9 @@ type Poweroff struct {
 // out. The thresholds are proposals, not calibrated values.
 func DefaultSettings() Settings {
 	return Settings{
-		Recovery: Recovery{Metric: "gpu.pin_current_max", Below: 8.0, Window: 60 * time.Second},
-		Latch:    Latch{Trips: 3, Window: 24 * time.Hour},
+		SampleInterval: DefaultSampleInterval,
+		Recovery:       Recovery{Metric: "gpu.pin_current_max", Below: 8.0, Window: 60 * time.Second},
+		Latch:          Latch{Trips: 3, Window: 24 * time.Hour},
 		Poweroff: Poweroff{
 			Armed:             false,
 			Countdown:         60 * time.Second,

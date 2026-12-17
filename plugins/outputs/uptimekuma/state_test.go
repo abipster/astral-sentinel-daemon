@@ -21,7 +21,7 @@ func alertEvent(name, msg string, fields map[string]string) plugin.Event {
 	for k, v := range fields {
 		f[k] = v
 	}
-	return plugin.Event{Kind: kindAlert, Message: msg, Fields: f}
+	return plugin.Event{Kind: plugin.EventAlert, Message: msg, Fields: f}
 }
 
 // recoveryEvent is a recovery with the given name and detail fields.

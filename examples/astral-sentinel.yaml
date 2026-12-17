@@ -101,6 +101,8 @@ targets:
   exclude: []
 
 settings:
+  # How often the sources are read and the rules evaluated (50ms to 5s).
+  sample_interval: 200ms
   # Step down one level after the metric stays below `below` for `window`.
   recovery:
     metric: gpu.pin_current_max
